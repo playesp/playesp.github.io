@@ -107,7 +107,7 @@ export const Footer: React.FC<FooterProps> = ({
               </div>
               <div className="pt-1 flex items-center gap-3">
                 <a
-                  href="https://ioisplatform.github.io/"
+                  href="https://playesp.github.io/"
                   target="_blank"
                   rel="noreferrer"
                   className="text-[#ffe500] hover:underline inline-flex items-center gap-1"

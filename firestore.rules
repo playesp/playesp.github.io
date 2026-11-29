@@ -70,8 +70,8 @@ service cloud.firestore {
           'clanName', 'avatar', 'coverPhoto', 'bio',
           'gender', 'location', 'friendsList', 'gamingId', 'personalRoomId',
           'roomAddress', 'isVipRoom', 'vipRoomLabel', 'todayActiveness', 'loginStreak', 'claimedDays',
-          'lastDailyCheckInDate', 'workspaceState', 'registeredFromHost',
-          'swiAppLink', 'swiAppNote', 'verifiedAt', 'phoneLockKey', 'emailLockKey', 'role', 'createdAt', 'updatedAt'
+          'lastDailyCheckInDate', 'lastDailySpin', 'workspaceState', 'registeredFromHost',
+          'swiAppLink', 'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'phoneLockKey', 'emailLockKey', 'role', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.userId) &&
         isValidString(data.authUid, 1, 128) &&
@@ -129,11 +129,14 @@ service cloud.firestore {
         (!('loginStreak' in data) || (data.loginStreak is number && data.loginStreak >= 0)) &&
         (!('claimedDays' in data) || (data.claimedDays is list && data.claimedDays.size() <= 7)) &&
         (!('lastDailyCheckInDate' in data) || isValidString(data.lastDailyCheckInDate, 0, 32)) &&
+        (!('lastDailySpin' in data) || isValidString(data.lastDailySpin, 0, 64)) &&
         (!('workspaceState' in data) || isValidWorkspaceState(data.workspaceState)) &&
         (!('registeredFromHost' in data) || isValidString(data.registeredFromHost, 0, 128)) &&
         (!('swiAppLink' in data) || isValidString(data.swiAppLink, 0, 500)) &&
         (!('swiAppNote' in data) || isValidString(data.swiAppNote, 0, 500)) &&
         (!('verifiedAt' in data) || isValidString(data.verifiedAt, 0, 64)) &&
+        (!('rejectionReason' in data) || isValidString(data.rejectionReason, 0, 500)) &&
+        (!('rejectedAt' in data) || isValidString(data.rejectedAt, 0, 64)) &&
         (!('phoneLockKey' in data) || isValidShaKey(data.phoneLockKey)) &&
         (!('emailLockKey' in data) || isValidShaKey(data.emailLockKey)) &&
         (!('updatedAt' in data) || isValidString(data.updatedAt, 4, 64));
@@ -148,7 +151,7 @@ service cloud.firestore {
           'paymentUtr', 'paymentScreenshot', 'status', 'accountType', 'balance', 'promoEarnings',
           'coins', 'charms', 'gameLevel', 'vipTier', 'vipTitle', 'frameType', 'personalRoomId',
           'roomAddress', 'isVipRoom', 'vipRoomLabel', 'registeredFromHost', 'swiAppLink',
-          'swiAppNote', 'verifiedAt', 'phoneLockKey', 'emailLockKey', 'usernameLockKey', 'role', 'createdAt', 'updatedAt'
+          'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'phoneLockKey', 'emailLockKey', 'usernameLockKey', 'role', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.userId) &&
         isValidString(data.fullName, 1, 120) &&
@@ -189,6 +192,8 @@ service cloud.firestore {
         (!('swiAppLink' in data) || isValidString(data.swiAppLink, 0, 500)) &&
         (!('swiAppNote' in data) || isValidString(data.swiAppNote, 0, 500)) &&
         (!('verifiedAt' in data) || isValidString(data.verifiedAt, 0, 64)) &&
+        (!('rejectionReason' in data) || isValidString(data.rejectionReason, 0, 500)) &&
+        (!('rejectedAt' in data) || isValidString(data.rejectedAt, 0, 64)) &&
         (!('phoneLockKey' in data) || isValidShaKey(data.phoneLockKey)) &&
         (!('emailLockKey' in data) || isValidShaKey(data.emailLockKey)) &&
         (!('usernameLockKey' in data) || data.usernameLockKey == '' || isValidShaKey(data.usernameLockKey)) &&
@@ -219,8 +224,8 @@ service cloud.firestore {
           'unlockedFrames', 'tasksCompletedCount', 'totalGamesPlayed', 'totalGamesWon',
           'unlockedRooms', 'roomTheme', 'clanName', 'avatar', 'coverPhoto', 'bio',
           'gender', 'location', 'friendsList', 'todayActiveness', 'loginStreak', 'claimedDays',
-          'lastDailyCheckInDate', 'workspaceState', 'registeredFromHost', 'swiAppLink',
-          'swiAppNote', 'verifiedAt', 'password', 'createdAt', 'updatedAt'
+          'lastDailyCheckInDate', 'lastDailySpin', 'workspaceState', 'registeredFromHost', 'swiAppLink',
+          'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'password', 'createdAt', 'updatedAt'
         ]) &&
         isValidShaKey(data.vaultKey) &&
         isValidId(data.userId) &&
@@ -278,11 +283,14 @@ service cloud.firestore {
         (!('loginStreak' in data) || (data.loginStreak is number && data.loginStreak >= 0)) &&
         (!('claimedDays' in data) || (data.claimedDays is list && data.claimedDays.size() <= 7)) &&
         (!('lastDailyCheckInDate' in data) || isValidString(data.lastDailyCheckInDate, 0, 32)) &&
+        (!('lastDailySpin' in data) || isValidString(data.lastDailySpin, 0, 64)) &&
         (!('workspaceState' in data) || isValidWorkspaceState(data.workspaceState)) &&
         (!('registeredFromHost' in data) || isValidString(data.registeredFromHost, 0, 128)) &&
         (!('swiAppLink' in data) || isValidString(data.swiAppLink, 0, 500)) &&
         (!('swiAppNote' in data) || isValidString(data.swiAppNote, 0, 500)) &&
         (!('verifiedAt' in data) || isValidString(data.verifiedAt, 0, 64)) &&
+        (!('rejectionReason' in data) || isValidString(data.rejectionReason, 0, 500)) &&
+        (!('rejectedAt' in data) || isValidString(data.rejectedAt, 0, 64)) &&
         (!('password' in data) || isValidString(data.password, 0, 128)) &&
         (!('createdAt' in data) || isValidString(data.createdAt, 0, 64));
     }

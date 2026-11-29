@@ -88,6 +88,8 @@ export interface UserProfile {
   paymentUtr: string;
   paymentScreenshot?: string;
   status: 'active' | 'pending' | 'rejected';
+  rejectionReason?: string;
+  rejectedAt?: string;
   verifiedAt?: string;
   updatedAt?: string;
   
@@ -124,7 +126,7 @@ export interface UserProfile {
   loginStreak?: number;
   lastLoginClaimDate?: string;
   claimedDays?: number[];
-  lastDailySpin?: string; // ISO date timestamp of last paid 50-coin lucky spin
+  lastDailySpin?: string; // ISO date timestamp of last 24-hour Daily Lucky Spin
   friendsCount?: number;
   friendsList?: string[]; // Real added friend userIds
   receivedGifts?: Record<string, { id: string; name: string; icon: string; count: number; coinCost?: number; charmValue?: number; lastReceivedAt?: string; lastSenderName?: string }>;
@@ -199,6 +201,11 @@ export interface UserProfile {
   isOnline?: boolean;
   lastActiveTime?: string;
   lastSessionStart?: string;
+  liveMood?: {
+    emoji: string;
+    label: string;
+    updatedAt: string;
+  };
   
   // Task & Gaming state persisted in server database
   claimedTasksDate?: string;
@@ -732,6 +739,15 @@ export interface CustomVoiceRoom {
   createdAt: string;
   isPrivate?: boolean;
   passcode?: string;
+  roomLevel?: number;
+  adminUserIds?: string[];
+  maxAdminSlots?: number;
+  activeStageGame?: {
+    gameKey: string;
+    startedByUserId: string;
+    startedByName: string;
+    startedAt: string;
+  } | null;
   seats: VoiceRoomSeat[];
   chatMessages: VoiceChatMessage[];
   listenersCount: number;
@@ -1113,3 +1129,113 @@ export interface AdminSession {
   isCurrent?: boolean;
 }
 
+export type LiveMultiplayerGameType = 'dice_duel' | 'ludo_duel' | 'card_duel' | 'tic_tac_toe';
+
+export interface LiveMoodStatus {
+  emoji: string;
+  label: string;
+  updatedAt: string;
+}
+
+export interface LiveOnlinePlayer {
+  userId: string;
+  fullName: string;
+  username?: string;
+  avatar: string;
+  frameType?: string;
+  vipTier?: string;
+  gameLevel: number;
+  charms: number;
+  roomAddress?: string;
+  activity: 'lounge' | 'at_table' | 'in_voice_room';
+  tableId?: string;
+  voiceRoomId?: string;
+  inVoice: boolean;
+  isMuted: boolean;
+  isSpeaking: boolean;
+  liveMood?: LiveMoodStatus;
+}
+
+export interface LiveTablePlayer {
+  userId: string;
+  fullName: string;
+  username?: string;
+  avatar: string;
+  frameType?: string;
+  vipTier?: string;
+  gameLevel: number;
+  charms: number;
+  roomAddress?: string;
+  seatIndex: number;
+  ready: boolean;
+  inVoice: boolean;
+  isMuted: boolean;
+  isSpeaking: boolean;
+  liveMood?: LiveMoodStatus;
+}
+
+export interface LiveGameTable {
+  id: string;
+  title: string;
+  gameType: LiveMultiplayerGameType;
+  hostUserId: string;
+  hostName: string;
+  maxPlayers: number;
+  minBet: number;
+  potCoins: number;
+  status: 'waiting' | 'playing' | 'finished';
+  players: LiveTablePlayer[];
+  turnUserId?: string;
+  winnerUserId?: string;
+  winnerName?: string;
+  lastLog?: string;
+  gameState: Record<string, any>;
+  createdAt: string;
+}
+
+export interface LiveChannelChatMessage {
+  id: string;
+  channel: 'public' | 'table' | 'voice_room';
+  tableId?: string;
+  roomId?: string;
+  senderId: string;
+  senderName: string;
+  senderUsername?: string;
+  senderAvatar?: string;
+  senderFrame?: string;
+  senderLevel: number;
+  text: string;
+  emote?: string;
+  isSystem?: boolean;
+  time: string;
+  createdAt: string;
+}
+
+export interface LiveEmoteEvent {
+  id: string;
+  emoji: string;
+  label: string;
+  fromUserId: string;
+  fromName: string;
+  toUserId?: string;
+  tableId?: string;
+  roomId?: string;
+  createdAt: string;
+}
+
+export interface MediaPlaylistTrack {
+  id: string;
+  title: string;
+  artist: string;
+  hindiCategory: string;
+  duration: string;
+  genre: 'party' | 'dhol' | 'lofi' | 'royal' | 'gaming' | 'acoustic';
+  bpm: number;
+  coverGradient: string;
+  visualTheme: 'neon_disco' | 'arcade_retro' | 'cosmic_star' | 'laser_edm';
+  sourceType?: 'preset' | 'upload' | 'online_url';
+  audioUrl?: string;
+  uploadedByUserId?: string;
+  uploadedByName?: string;
+  createdAt?: string;
+}

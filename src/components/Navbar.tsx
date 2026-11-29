@@ -7,7 +7,6 @@ import {
   X,
   Award,
   ArrowRight,
-  ExternalLink,
   ChevronDown,
   Camera,
   MessageCircle,
@@ -199,15 +198,6 @@ export const Navbar: React.FC<NavbarProps> = ({
         ]
       : []),
     {
-      id: 'more-portal',
-      label: 'Official Portal (GitHub)',
-      subLabel: 'playesp.github.io लाइव वेब लिंक',
-      icon: <ExternalLink className="w-4 h-4" />,
-      onClick: () => {
-        window.location.href = 'https://playesp.github.io/';
-      },
-    },
-    {
       id: 'more-admin',
       label: isAdmin ? 'Open Admin Control' : 'Admin Control Login',
       subLabel: 'वेरिफिकेशन व टोटल कंट्रोल सिस्टम',
@@ -260,15 +250,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#2874f0] text-white shadow-sm font-sans">
-      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-2 sm:gap-6">
-        {/* Zone 1: Clean Single-Line Brand Wordmark */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+    <header className="sticky top-0 z-40 w-full bg-[#2874f0] text-white shadow-xs font-sans">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
+        {/* Zone 1: Single-Line Brand Wordmark */}
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="md:hidden p-1.5 rounded text-white hover:bg-white/10 cursor-pointer shrink-0"
-            aria-label="System Menu"
+            className="md:hidden w-10 h-10 -ml-1.5 rounded-lg text-white hover:bg-white/15 flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Toggle Menu"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -276,46 +266,107 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onSelectTab(currentUser ? (isGamerOnly ? 'gaming-room' : 'dashboard') : 'home')}
-            className="font-display text-base min-[380px]:text-lg sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isGamerOnly ? 'ESP Gaming' : 'ESP Platform'}
           </button>
         </div>
 
-        {/* Zone 2 & 3: Clean Essential Actions ONLY (Login · Reg/Join · New Visitor · Admin Control · More) */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {/* Zone 2: Clean Typography Navigation Links (Desktop) */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-blue-100">
+          <button
+            type="button"
+            onClick={() => onSelectTab('home')}
+            className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Home
+          </button>
+          <button
+            type="button"
+            onClick={() => setServicesModalOpen(true)}
+            className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Plans
+          </button>
+          <button
+            type="button"
+            onClick={() => (onOpenKnowGaming ? onOpenKnowGaming() : onSelectTab('gaming-room'))}
+            className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            Gaming Club
+          </button>
+          {onOpenNewVisitorPopup && (
+            <button
+              type="button"
+              onClick={onOpenNewVisitorPopup}
+              className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+            >
+              Guide
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (isAdmin) onSelectTab('admin');
+              else onOpenAdminLogin();
+            }}
+            className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            {isAdmin ? 'Admin Panel' : 'Admin'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMorePopupOpen(true)}
+            className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
+          >
+            More
+          </button>
+        </nav>
+
+        {/* Zone 3: Clean Primary Auth / Account Actions */}
+        <div className="flex items-center gap-2 shrink-0">
           {currentUser ? (
-            <div ref={accountRef} className="relative">
+            <div ref={accountRef} className="relative flex items-center gap-2">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('admin')}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg bg-[#fb641b] hover:bg-[#e8550f] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen(!accountMenuOpen)}
-                className="btn-3d bg-white text-[#2874f0] hover:bg-blue-50 px-2.5 sm:px-4 py-1.5 rounded-sm text-[11px] sm:text-xs font-black flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[34px]"
+                className="bg-white text-[#2874f0] hover:bg-blue-50 px-3 sm:px-4 min-h-[38px] rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
               >
-                <User className="w-3.5 h-3.5 shrink-0" />
-                <span className="max-w-[80px] sm:max-w-[140px] truncate">{currentUser.fullName.split(' ')[0]}</span>
+                <User className="w-4 h-4 shrink-0" />
+                <span className="max-w-[90px] sm:max-w-[140px] truncate">{currentUser.fullName.split(' ')[0]}</span>
                 <ChevronDown className="w-3.5 h-3.5 shrink-0" />
               </button>
 
               {accountMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-[min(17rem,calc(100vw-1.25rem))] bg-white border border-slate-200 rounded-md shadow-xl z-50 text-[#212121] overflow-hidden">
-                  <div className="p-3 bg-[#f5f7fa] border-b border-slate-200 space-y-1">
-                    <p className="text-xs font-bold text-[#212121] truncate">{currentUser.fullName}</p>
-                    <p className="text-[11px] text-[#878787] font-mono">
+                <div className="absolute right-0 top-full mt-2 w-[min(17rem,calc(100vw-1.25rem))] bg-white border border-slate-200 rounded-xl shadow-xl z-50 text-[#212121] overflow-hidden">
+                  <div className="p-3.5 bg-slate-50 border-b border-slate-200 space-y-0.5">
+                    <p className="text-xs font-bold text-slate-900 truncate">{currentUser.fullName}</p>
+                    <p className="text-[11px] text-slate-500 font-mono tabular-nums">
                       {isGamerOnly
-                        ? `GAME: ${currentUser.gamingId || currentUser.userId}`
+                        ? `ID: ${currentUser.userId} · @${currentUser.username || 'player'}`
                         : `${currentUser.chosenServiceCode || 'EMO'} · ${currentUser.userId} · ₹${currentUser.balance}`}
                     </p>
                   </div>
-                  <div className="py-1 text-xs">
+                  <div className="py-1.5 text-xs">
                     <button
                       type="button"
                       onClick={() => {
                         onSelectTab(isGamerOnly ? 'gaming-room' : 'dashboard');
                         setAccountMenuOpen(false);
                       }}
-                      className="w-full px-3.5 py-2 text-left hover:bg-[#f5f8ff] flex items-center gap-2 font-semibold cursor-pointer"
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2.5 font-semibold cursor-pointer"
                     >
-                      {isGamerOnly ? <Gamepad2 className="w-3.5 h-3.5 text-[#fb641b]" /> : <Briefcase className="w-3.5 h-3.5 text-[#2874f0]" />}
+                      {isGamerOnly ? <Gamepad2 className="w-4 h-4 text-[#fb641b]" /> : <Briefcase className="w-4 h-4 text-[#2874f0]" />}
                       <span>{isGamerOnly ? 'Gaming Lobby' : 'My Dashboard'}</span>
                     </button>
 
@@ -326,9 +377,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                           onOpenKnowIncome();
                           setAccountMenuOpen(false);
                         }}
-                        className="w-full px-3.5 py-2 text-left hover:bg-[#f5f8ff] flex items-center gap-2 font-semibold text-[#fb641b] cursor-pointer"
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2.5 font-semibold text-[#fb641b] cursor-pointer"
                       >
-                        <Briefcase className="w-3.5 h-3.5" />
+                        <Briefcase className="w-4 h-4" />
                         <span>Upgrade Same ID (₹10+)</span>
                       </button>
                     )}
@@ -340,9 +391,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                           onOpenKnowGaming();
                           setAccountMenuOpen(false);
                         }}
-                        className="w-full px-3.5 py-2 text-left hover:bg-[#f5f8ff] flex items-center gap-2 font-semibold text-indigo-700 cursor-pointer"
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2.5 font-semibold text-[#2874f0] cursor-pointer"
                       >
-                        <Gamepad2 className="w-3.5 h-3.5" />
+                        <Gamepad2 className="w-4 h-4" />
                         <span>Play Gaming (Same ID)</span>
                       </button>
                     )}
@@ -353,9 +404,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         onShowIdCard();
                         setAccountMenuOpen(false);
                       }}
-                      className="w-full px-3.5 py-2 text-left hover:bg-[#f5f8ff] flex items-center gap-2 font-medium cursor-pointer"
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 flex items-center gap-2.5 font-medium cursor-pointer"
                     >
-                      <Award className="w-3.5 h-3.5 text-[#2874f0]" />
+                      <Award className="w-4 h-4 text-[#2874f0]" />
                       <span>Digital ID Card</span>
                     </button>
 
@@ -365,9 +416,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         onLogout();
                         setAccountMenuOpen(false);
                       }}
-                      className="w-full px-3.5 py-2 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2 font-semibold border-t border-slate-100 cursor-pointer"
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-rose-50 text-rose-600 flex items-center gap-2.5 font-semibold border-t border-slate-100 cursor-pointer"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
+                      <LogOut className="w-4 h-4" />
                       <span>Logout</span>
                     </button>
                   </div>
@@ -379,130 +430,114 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenLogin}
-                className="btn-3d bg-white text-[#2874f0] hover:bg-blue-50 px-2.5 sm:px-4 py-1.5 rounded-sm text-[11px] sm:text-xs font-black cursor-pointer whitespace-nowrap min-h-[34px] inline-flex items-center gap-1"
+                className="btn-3d-navy px-3.5 sm:px-4 min-h-[38px] rounded-xl text-xs sm:text-sm whitespace-nowrap inline-flex items-center gap-1.5"
               >
-                <LogIn className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                <LogIn className="w-3.5 h-3.5 text-[#2874f0] shrink-0 hidden sm:inline" />
                 <span>Login</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => (onOpenJoinPopup ? onOpenJoinPopup() : onSelectTab('register'))}
-                className="btn-3d bg-[#ffe500] hover:bg-yellow-300 text-[#212121] px-2.5 sm:px-4 py-1.5 rounded-sm text-[11px] sm:text-xs font-black cursor-pointer whitespace-nowrap min-h-[34px] inline-flex items-center gap-1"
+                className="btn-3d-gold px-3.5 sm:px-4 min-h-[38px] rounded-xl text-xs sm:text-sm whitespace-nowrap inline-flex items-center gap-1.5"
               >
                 <UserPlus className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
-                <span>Reg / Join</span>
+                <span>Register</span>
               </button>
-
-              {onOpenNewVisitorPopup && (
-                <button
-                  type="button"
-                  onClick={onOpenNewVisitorPopup}
-                  className="btn-3d hidden md:inline-flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white border border-white/25 px-3 py-1.5 rounded-sm text-xs font-bold cursor-pointer whitespace-nowrap min-h-[34px]"
-                >
-                  <Compass className="w-3.5 h-3.5 text-[#ffe500]" />
-                  <span>New Visitor</span>
-                </button>
-              )}
             </>
           )}
-
-          {/* Admin Control */}
-          <button
-            type="button"
-            onClick={() => {
-              if (isAdmin) onSelectTab('admin');
-              else onOpenAdminLogin();
-            }}
-            aria-label="Admin Control"
-            className="btn-3d inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 rounded-sm bg-[#fb641b] hover:bg-[#e8550f] text-white border border-orange-300 text-[11px] sm:text-xs font-black cursor-pointer whitespace-nowrap min-h-[34px] shrink-0"
-          >
-            <Settings className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden min-[400px]:inline">Admin Control</span>
-            <span className="min-[400px]:hidden">Control</span>
-          </button>
-
-          {/* More (System Menu Popup) */}
-          <button
-            type="button"
-            onClick={() => setMorePopupOpen(true)}
-            className="btn-3d inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 rounded-sm bg-white/15 hover:bg-white/25 text-white border border-white/25 text-[11px] sm:text-xs font-black cursor-pointer whitespace-nowrap min-h-[34px] shrink-0"
-          >
-            <Grid className="w-3.5 h-3.5 text-[#ffe500] shrink-0" />
-            <span>More</span>
-          </button>
         </div>
       </div>
 
-      {/* Compact Mobile System Drawer */}
+      {/* Clean Mobile System Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden bg-white border-b border-slate-200 px-3 py-3 text-[#212121] space-y-2 shadow-lg">
+        <div className="md:hidden bg-white border-b border-slate-200 px-4 py-3.5 text-slate-900 space-y-3 shadow-lg">
           <div className="grid grid-cols-2 gap-2">
-            {!currentUser ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onOpenLogin();
-                  }}
-                  className="btn-3d py-2 px-3 rounded bg-[#2874f0] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Login</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    if (onOpenJoinPopup) onOpenJoinPopup();
-                    else onSelectTab('register');
-                  }}
-                  className="btn-3d py-2 px-3 rounded bg-[#ffe500] text-[#212121] text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>Reg / Join</span>
-                </button>
-                {onOpenNewVisitorPopup && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onOpenNewVisitorPopup();
-                    }}
-                    className="btn-3d py-2 px-3 rounded bg-blue-50 text-[#2874f0] border border-blue-200 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Compass className="w-3.5 h-3.5" />
-                    <span>New Visitor</span>
-                  </button>
-                )}
-              </>
-            ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onSelectTab('home');
+              }}
+              className="min-h-[44px] px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Compass className="w-4 h-4 text-[#2874f0]" />
+              <span>Home</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setServicesModalOpen(true);
+              }}
+              className="min-h-[44px] px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Layers className="w-4 h-4 text-[#2874f0]" />
+              <span>All 10 Plans</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                if (onOpenKnowGaming) onOpenKnowGaming();
+                else onSelectTab('gaming-room');
+              }}
+              className="min-h-[44px] px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Gamepad2 className="w-4 h-4 text-[#fb641b]" />
+              <span>Gaming Club</span>
+            </button>
+            {onOpenNewVisitorPopup && (
               <button
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  onSelectTab(isGamerOnly ? 'gaming-room' : 'dashboard');
+                  onOpenNewVisitorPopup();
                 }}
-                className="btn-3d py-2 px-3 rounded bg-[#2874f0] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer col-span-2"
+                className="min-h-[44px] px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
               >
-                <Radio className="w-3.5 h-3.5" />
-                <span>{isGamerOnly ? 'Open Gaming Room' : 'Open Dashboard'}</span>
+                <Briefcase className="w-4 h-4 text-[#388e3c]" />
+                <span>Visitor Guide</span>
               </button>
             )}
-
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                if (isAdmin) onSelectTab('admin');
+                else onOpenAdminLogin();
+              }}
+              className="min-h-[44px] px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Settings className="w-4 h-4 text-[#fb641b]" />
+              <span>{isAdmin ? 'Admin Panel' : 'Admin Login'}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
                 setMorePopupOpen(true);
               }}
-              className="btn-3d py-2 px-3 rounded bg-slate-100 text-[#212121] text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold flex items-center gap-2 cursor-pointer"
             >
-              <Grid className="w-3.5 h-3.5 text-[#2874f0]" />
-              <span>⋯ System Menu</span>
+              <Grid className="w-4 h-4 text-[#2874f0]" />
+              <span>More Options</span>
             </button>
           </div>
+
+          {currentUser && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onSelectTab(isGamerOnly ? 'gaming-room' : 'dashboard');
+              }}
+              className="w-full min-h-[44px] px-4 rounded-lg bg-[#2874f0] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Radio className="w-4 h-4" />
+              <span>{isGamerOnly ? 'Open Gaming Room' : 'Open My Dashboard'}</span>
+            </button>
+          )}
         </div>
       )}
 

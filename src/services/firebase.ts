@@ -30,7 +30,20 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const ADMIN_GOOGLE_EMAIL = 'ashokraj7676767676@gmail.com';
+export const ADMIN_OWNER_EMAIL = 'ashokraj7676767676@gmail.com';
+export const GOOGLE_SHEETS_SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/drive.file',
+];
+
+// Strictly in-memory OAuth access token (never written to localStorage/sessionStorage)
+let cachedGoogleAccessToken: string | null = null;
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    cachedGoogleAccessToken = null;
+  }
+});
 
 export enum OperationType {
   CREATE = 'create',
@@ -99,21 +112,6 @@ async function testConnection() {
   }
 }
 void testConnection();
-
-export function onFirebaseAuthChange(callback: (user: FirebaseUser | null) => void) {
-  return onAuthStateChanged(auth, callback);
-}
-
-export async function signInWithGoogle(): Promise<FirebaseUser> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  return cred.user;
-}
-
-export async function signOutFirebase(): Promise<void> {
-  await signOut(auth);
-}
 
 export function sanitizeFirestoreId(raw: string): string {
   const cleaned = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -374,6 +372,7 @@ function buildValidatedUserDoc(
       ? userData.claimedDays.map((d: unknown) => Number(d)).filter((n: number) => Number.isFinite(n)).slice(0, 7)
       : [],
     lastDailyCheckInDate: clampString(userData.lastDailyCheckInDate, 32),
+    lastDailySpin: clampString(userData.lastDailySpin, 64),
     workspaceState: sanitizeWorkspaceState(userData.workspaceState),
     registeredFromHost: clampString(userData.registeredFromHost, 128),
     swiAppLink: clampString(userData.swiAppLink, 500),
@@ -383,6 +382,8 @@ function buildValidatedUserDoc(
     vipTitle: clampString(userData.vipTitle, 64),
     promoEarnings: nonNegativeNumber(userData.promoEarnings, 0),
     verifiedAt: clampString(userData.verifiedAt, 64),
+    rejectionReason: clampString(userData.rejectionReason, 500),
+    rejectedAt: clampString(userData.rejectedAt, 64),
     ...(lockKeys?.phoneLockKey ? { phoneLockKey: lockKeys.phoneLockKey } : {}),
     ...(lockKeys?.emailLockKey ? { emailLockKey: lockKeys.emailLockKey } : {}),
     password: clampString(userData.password, 128),
@@ -460,6 +461,8 @@ function buildCloudRegistrationDoc(
     vipTitle: clampString(userData.vipTitle, 64),
     promoEarnings: nonNegativeNumber(userData.promoEarnings, 0),
     verifiedAt: clampString(userData.verifiedAt, 64),
+    rejectionReason: clampString(userData.rejectionReason, 500),
+    rejectedAt: clampString(userData.rejectedAt, 64),
     ...(lockKeys?.phoneLockKey ? { phoneLockKey: lockKeys.phoneLockKey } : {}),
     ...(lockKeys?.emailLockKey ? { emailLockKey: lockKeys.emailLockKey } : {}),
     ...(lockKeys?.usernameLockKey ? { usernameLockKey: lockKeys.usernameLockKey } : {}),
@@ -615,17 +618,13 @@ export async function registerIdentityLocksInCloud(userData: any): Promise<void>
   const roomNum = String(userData.personalRoomId || userData.roomAddress || '').trim();
   if (roomNum) pairs.push(['roomAddress', roomNum]);
 
-  const fbUser = auth.currentUser;
-  const isOwnerAdmin =
-    Boolean(fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL);
-
   await Promise.all(
     pairs.map(async ([lockType, val]) => {
       try {
         const lockKey = await makeLockKey(lockType, val);
         const ref = doc(db, 'identity_locks', lockKey);
         const existing = await getDoc(ref);
-        if (!existing.exists() || isOwnerAdmin) {
+        if (!existing.exists()) {
           await setDoc(ref, {
             lockKey,
             lockType,
@@ -835,6 +834,7 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
       ? userData.claimedDays.map((d: unknown) => Number(d)).filter((n: number) => Number.isFinite(n)).slice(0, 7)
       : [],
     lastDailyCheckInDate: clampString(userData.lastDailyCheckInDate, 32),
+    lastDailySpin: clampString(userData.lastDailySpin, 64),
     workspaceState: sanitizeWorkspaceState(userData.workspaceState),
     registeredFromHost: clampString(userData.registeredFromHost, 128),
     swiAppLink: clampString(userData.swiAppLink, 500),
@@ -844,6 +844,8 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
     vipTitle: clampString(userData.vipTitle, 64),
     promoEarnings: nonNegativeNumber(userData.promoEarnings, 0),
     verifiedAt: clampString(userData.verifiedAt, 64),
+    rejectionReason: clampString(userData.rejectionReason, 500),
+    rejectedAt: clampString(userData.rejectedAt, 64),
     password: clampString(pass, 128),
     createdAt: clampString(userData.createdAt, 64) || nowIso,
     updatedAt: nowIso,
@@ -932,19 +934,6 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
   }
 
   const ref = doc(db, 'cloud_registrations', payload.userId);
-  const fbUser = auth.currentUser;
-  const isOwnerAdmin =
-    Boolean(fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL);
-
-  if (isOwnerAdmin) {
-    try {
-      await registerIdentityLocksInCloud(userData);
-      await setDoc(ref, payload);
-      return true;
-    } catch {
-      return false;
-    }
-  }
 
   try {
     const existing = await getDoc(ref).catch(() => null);
@@ -1073,16 +1062,16 @@ async function fetchCollectionDocsForAdmin(collectionName: string, forceServer: 
 }
 
 export async function fetchAllCloudUpgradesForAdmin(forceServer = false): Promise<any[]> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-    return [];
-  }
+  if (!isVerifiedOwnerAdmin()) return [];
   try {
     const snap = await fetchCollectionDocsForAdmin('cloud_plan_upgrades', forceServer);
-    return snap.docs.map((d) => d.data());
-  } catch (err) {
-    if (forceServer) {
-      console.warn('Firestore cloud_plan_upgrades server fetch note:', err);
+    return snap.docs
+      .map((d) => d.data())
+      .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('permission') || msg.includes('denied')) {
+      handleFirestoreError(err, OperationType.LIST, 'cloud_plan_upgrades');
     }
     return [];
   }
@@ -1102,7 +1091,6 @@ function mergeAdminCloudRecords(records: any[]): any[] {
     const nextTime = Date.parse(raw.updatedAt || raw.createdAt || '') || 0;
     const newer = nextTime >= prevTime ? raw : prev;
     const older = nextTime >= prevTime ? prev : raw;
-    // Preserve non-empty richer fields like paymentScreenshot, fullAddress, password across merge
     merged.set(key, {
       ...older,
       ...newer,
@@ -1113,30 +1101,35 @@ function mergeAdminCloudRecords(records: any[]): any[] {
       password: newer.password || older.password || '',
       swiAppLink: newer.swiAppLink || older.swiAppLink || '',
       swiAppNote: newer.swiAppNote || older.swiAppNote || '',
+      rejectionReason: newer.rejectionReason ?? older.rejectionReason ?? '',
+      rejectedAt: newer.rejectedAt ?? older.rejectedAt ?? '',
     });
   }
   return Array.from(merged.values());
 }
 
 export async function fetchAllCloudUsersForAdmin(forceServer = false): Promise<any[]> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
+  if (!isVerifiedOwnerAdmin()) return [];
+  try {
+    const [regSnap, usersSnap] = await Promise.all([
+      fetchCollectionDocsForAdmin('cloud_registrations', forceServer),
+      fetchCollectionDocsForAdmin('users', forceServer).catch(() => null),
+    ]);
+    const records: any[] = [];
+    regSnap.docs.forEach((d) => records.push(d.data()));
+    if (usersSnap) {
+      usersSnap.docs.forEach((d) => records.push(d.data()));
+    }
+    return mergeAdminCloudRecords(records).sort(
+      (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+    );
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('permission') || msg.includes('denied')) {
+      handleFirestoreError(err, OperationType.LIST, 'cloud_registrations');
+    }
     return [];
   }
-  const collected: any[] = [];
-  try {
-    const cloudSnap = await fetchCollectionDocsForAdmin('cloud_registrations', forceServer);
-    cloudSnap.docs.forEach((d) => collected.push(d.data()));
-  } catch (err) {
-    console.warn('Firestore cloud_registrations read note:', err);
-  }
-  try {
-    const usersSnap = await fetchCollectionDocsForAdmin('users', forceServer);
-    usersSnap.docs.forEach((d) => collected.push(d.data()));
-  } catch (err) {
-    console.warn('Firestore users read note:', err);
-  }
-  return mergeAdminCloudRecords(collected);
 }
 
 export function subscribeToAdminLiveUsers(callbacks: {
@@ -1151,90 +1144,56 @@ export function subscribeToAdminLiveUsers(callbacks: {
   ) => void;
   onError?: (error: unknown) => void;
 }): Unsubscribe {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-    return () => {};
-  }
+  if (!isVerifiedOwnerAdmin()) return () => {};
+  let initialDone = false;
+  const knownIds = new Set<string>();
+  const knownPendingBiz = new Set<string>();
 
-  const cloudMap = new Map<string, any>();
-  const usersMap = new Map<string, any>();
-  let cloudInitialized = false;
-  let usersInitialized = false;
-
-  const extractChanges = (docChanges: any[]) => {
-    const seenPending = new Set<string>();
-    const seenAll = new Set<string>();
-    const newlyPendingBusiness: any[] = [];
-    const newlyRegisteredUsers: any[] = [];
-    for (const change of docChanges) {
-      if (change.type !== 'added' && change.type !== 'modified') continue;
-      const data = change.doc?.data?.();
-      if (!data || !data.userId) continue;
-      const key = String(data.userId).toLowerCase();
-      if (change.type === 'added' && !seenAll.has(key)) {
-        seenAll.add(key);
-        newlyRegisteredUsers.push(data);
-      }
-      if (data.accountType !== 'gamer' && data.status === 'pending' && !seenPending.has(key)) {
-        seenPending.add(key);
-        newlyPendingBusiness.push(data);
-      }
-    }
-    return { newlyPendingBusiness, newlyRegisteredUsers };
-  };
-
-  const unsubCloud = onSnapshot(
+  return onSnapshot(
     collection(db, 'cloud_registrations'),
     (snap) => {
-      const isInitial = !cloudInitialized;
-      cloudInitialized = true;
-      cloudMap.clear();
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        if (data?.userId) cloudMap.set(String(data.userId).toLowerCase(), data);
+      const list = mergeAdminCloudRecords(snap.docs.map((d) => d.data()));
+      const newlyRegisteredUsers: any[] = [];
+      const newlyPendingBusiness: any[] = [];
+
+      for (const u of list) {
+        const uid = String(u.userId || '').toLowerCase();
+        if (!uid) continue;
+        if (!initialDone) {
+          knownIds.add(uid);
+          if (u.accountType !== 'gamer' && u.status === 'pending') {
+            knownPendingBiz.add(uid);
+          }
+        } else {
+          if (!knownIds.has(uid)) {
+            knownIds.add(uid);
+            newlyRegisteredUsers.push(u);
+          }
+          if (u.accountType !== 'gamer' && u.status === 'pending' && !knownPendingBiz.has(uid)) {
+            knownPendingBiz.add(uid);
+            newlyPendingBusiness.push(u);
+          }
+        }
+      }
+
+      const isInitial = !initialDone;
+      initialDone = true;
+      callbacks.onUsersUpdate(list, {
+        isInitial,
+        newlyPendingBusiness,
+        newlyRegisteredUsers,
+        source: 'cloud_registrations',
       });
-      const { newlyPendingBusiness, newlyRegisteredUsers } = isInitial
-        ? { newlyPendingBusiness: [], newlyRegisteredUsers: [] }
-        : extractChanges(snap.docChanges());
-      callbacks.onUsersUpdate(
-        mergeAdminCloudRecords([...cloudMap.values(), ...usersMap.values()]),
-        { isInitial, newlyPendingBusiness, newlyRegisteredUsers, source: 'cloud_registrations' }
-      );
     },
     (error) => {
       callbacks.onError?.(error);
-      handleFirestoreError(error, OperationType.GET, 'cloud_registrations');
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'cloud_registrations');
+      } catch {
+        // already forwarded to callbacks.onError
+      }
     }
   );
-
-  const unsubUsers = onSnapshot(
-    collection(db, 'users'),
-    (snap) => {
-      const isInitial = !usersInitialized;
-      usersInitialized = true;
-      usersMap.clear();
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        if (data?.userId) usersMap.set(String(data.userId).toLowerCase(), data);
-      });
-      const { newlyPendingBusiness, newlyRegisteredUsers } = isInitial
-        ? { newlyPendingBusiness: [], newlyRegisteredUsers: [] }
-        : extractChanges(snap.docChanges());
-      callbacks.onUsersUpdate(
-        mergeAdminCloudRecords([...cloudMap.values(), ...usersMap.values()]),
-        { isInitial, newlyPendingBusiness, newlyRegisteredUsers, source: 'users' }
-      );
-    },
-    (error) => {
-      callbacks.onError?.(error);
-      handleFirestoreError(error, OperationType.GET, 'users');
-    }
-  );
-
-  return () => {
-    unsubCloud();
-    unsubUsers();
-  };
 }
 
 export function subscribeToAdminLiveUpgrades(callbacks: {
@@ -1244,38 +1203,33 @@ export function subscribeToAdminLiveUpgrades(callbacks: {
   ) => void;
   onError?: (error: unknown) => void;
 }): Unsubscribe {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-    return () => {};
-  }
-  let initialized = false;
+  if (!isVerifiedOwnerAdmin()) return () => {};
+  let initialDone = false;
+  const knownIds = new Set<string>();
+
   return onSnapshot(
     collection(db, 'cloud_plan_upgrades'),
     (snap) => {
-      const isInitial = !initialized;
-      initialized = true;
+      const list = snap.docs
+        .map((d) => d.data())
+        .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
       const newlySubmittedUpgrades: any[] = [];
-      if (!isInitial) {
-        const seen = new Set<string>();
-        for (const change of snap.docChanges()) {
-          if (change.type !== 'added' && change.type !== 'modified') continue;
-          const d = change.doc?.data?.();
-          if (!d || !d.id || d.status !== 'pending') continue;
-          const k = String(d.id).toLowerCase();
-          if (!seen.has(k)) {
-            seen.add(k);
-            newlySubmittedUpgrades.push(d);
-          }
+      for (const item of list) {
+        const id = String(item.id || '').toLowerCase();
+        if (!id) continue;
+        if (!initialDone) {
+          knownIds.add(id);
+        } else if (!knownIds.has(id)) {
+          knownIds.add(id);
+          newlySubmittedUpgrades.push(item);
         }
       }
-      callbacks.onUpgradesUpdate(
-        snap.docs.map((d) => d.data()),
-        { isInitial, newlySubmittedUpgrades }
-      );
+      const isInitial = !initialDone;
+      initialDone = true;
+      callbacks.onUpgradesUpdate(list, { isInitial, newlySubmittedUpgrades });
     },
     (error) => {
       callbacks.onError?.(error);
-      handleFirestoreError(error, OperationType.GET, 'cloud_plan_upgrades');
     }
   );
 }
@@ -1285,36 +1239,48 @@ export async function updateUserStatusInFirestore(
   newStatus: 'active' | 'pending' | 'rejected',
   fullUserSnapshot?: any
 ): Promise<boolean> {
-  const fbUser = auth.currentUser;
-  const isOwnerAdmin =
-    Boolean(fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL);
+  const nowIso = new Date().toISOString();
   const merged = fullUserSnapshot
-    ? { ...fullUserSnapshot, userId, status: newStatus, updatedAt: new Date().toISOString() }
-    : { userId, status: newStatus, updatedAt: new Date().toISOString() };
+    ? {
+        ...fullUserSnapshot,
+        userId,
+        status: newStatus,
+        ...(newStatus === 'active'
+          ? { verifiedAt: fullUserSnapshot.verifiedAt || nowIso, rejectionReason: '', rejectedAt: '' }
+          : newStatus === 'rejected'
+          ? { rejectedAt: fullUserSnapshot.rejectedAt || nowIso }
+          : {}),
+        updatedAt: nowIso,
+      }
+    : { userId, status: newStatus, updatedAt: nowIso };
 
-  // Always update device vault if password is known so user sees approval immediately across all devices
+  // Always update device vault if password is known so user sees approval/rejection immediately across all devices
   if (merged.password) {
     void pushDeviceSyncVault(merged, merged.password);
   }
   void pushPublicSponsorToCloud(merged);
 
-  if (!isOwnerAdmin) return false;
-
-  try {
+  if (isVerifiedOwnerAdmin()) {
     const safeUserId = sanitizeFirestoreId(userId);
-    const [compressedShot, lockKeys] = await Promise.all([
-      compressDataUrlForFirestore(merged.paymentScreenshot, 220000),
-      computeIdentityLockKeys(merged),
-    ]);
-    await registerIdentityLocksInCloud(merged);
-    const targetAuthUid = clampString(merged.authUid, 128) || fbUser!.uid;
-    await setDoc(doc(db, 'users', safeUserId), buildValidatedUserDoc(merged, targetAuthUid, compressedShot, lockKeys));
-    await setDoc(doc(db, 'cloud_registrations', safeUserId), buildCloudRegistrationDoc(merged, undefined, compressedShot, lockKeys));
-    await setDoc(doc(db, 'public_profiles', safeUserId), buildPublicProfileDoc(merged, targetAuthUid));
-    return true;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `users/${userId}`);
+    try {
+      const lockKeys = await computeIdentityLockKeys(merged);
+      const compressedShot = await compressDataUrlForFirestore(merged.paymentScreenshot, 220000);
+      const regDoc = buildCloudRegistrationDoc(merged, merged.registeredFromHost, compressedShot, lockKeys);
+      await setDoc(doc(db, 'cloud_registrations', safeUserId), regDoc, { merge: true });
+      const userSnap = await getDoc(doc(db, 'users', safeUserId)).catch(() => null);
+      if (userSnap && userSnap.exists()) {
+        const authUid = String(userSnap.data()?.authUid || auth.currentUser?.uid || safeUserId);
+        await setDoc(
+          doc(db, 'users', safeUserId),
+          buildValidatedUserDoc(merged, authUid, compressedShot, lockKeys),
+          { merge: true }
+        );
+      }
+    } catch (err) {
+      console.warn('Firestore admin status sync warning:', err);
+    }
   }
+  return true;
 }
 
 async function sanitizeSliderPhotosForFirestore(photos: any[]): Promise<any[]> {
@@ -1371,38 +1337,27 @@ export async function pushPlatformConfigToFirestore(
   services?: any[],
   homeSliderPhotos?: any[]
 ): Promise<boolean> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-    return false;
-  }
+  if (!isVerifiedOwnerAdmin()) return false;
   try {
+    const cleanedPhotos = homeSliderPhotos ? await sanitizeSliderPhotosForFirestore(homeSliderPhotos) : undefined;
     const payload: Record<string, any> = {
       configId: 'global',
       updatedAt: new Date().toISOString(),
-      updatedBy: clampString(fbUser.email || ADMIN_GOOGLE_EMAIL, 150),
+      updatedBy: auth.currentUser?.email || ADMIN_OWNER_EMAIL,
     };
-    const rawSliderList = Array.isArray(homeSliderPhotos)
-      ? homeSliderPhotos
-      : Array.isArray(settings?.homeSliderPhotos)
-      ? settings.homeSliderPhotos
-      : undefined;
-
-    if (rawSliderList) {
-      payload.homeSliderPhotos = await sanitizeSliderPhotosForFirestore(rawSliderList);
-    }
-
     if (settings && typeof settings === 'object') {
-      const qr = await compressDataUrlForFirestore(settings.adminQrCodeUrl, 180000);
-      const { homeSliderPhotos: _omitNestedSlider, ...restSettings } = settings;
-      payload.settings = { ...restSettings, adminQrCodeUrl: qr };
+      payload.settings = settings;
     }
     if (Array.isArray(services)) {
-      payload.services = services.slice(0, 40);
+      payload.services = services;
+    }
+    if (cleanedPhotos) {
+      payload.homeSliderPhotos = cleanedPhotos;
     }
     await setDoc(doc(db, 'platform_config', 'global'), payload, { merge: true });
     return true;
   } catch (err) {
-    console.warn('pushPlatformConfigToFirestore error:', err);
+    console.warn('pushPlatformConfigToFirestore failed:', err);
     return false;
   }
 }
@@ -1475,18 +1430,12 @@ export async function pushPublicSponsorToCloud(userData: any): Promise<boolean> 
   if (validUsername) keys.add(sanitizeFirestoreId(validUsername));
   if (userData.gamingId) keys.add(sanitizeFirestoreId(String(userData.gamingId).trim().toLowerCase()));
 
-  const fbUser = auth.currentUser;
-  const isOwnerAdmin =
-    Boolean(fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL);
-
   let ok = false;
   for (const key of keys) {
     try {
       const ref = doc(db, 'public_sponsors', key);
-      if (!isOwnerAdmin) {
-        const snap = await getDoc(ref).catch(() => null);
-        if (snap && snap.exists()) continue;
-      }
+      const snap = await getDoc(ref).catch(() => null);
+      if (snap && snap.exists()) continue;
       await setDoc(ref, {
         sponsorKey: key,
         sponsorId,
@@ -1554,9 +1503,61 @@ export async function fetchPublicSponsorFromCloud(refOrUsername: string): Promis
 
 // ======================== CROSS-ORIGIN OPERATIONAL QUEUES SYNC ========================
 
-function isVerifiedOwnerAdmin(): boolean {
-  const fbUser = auth.currentUser;
-  return Boolean(fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL);
+export function isVerifiedOwnerAdmin(): boolean {
+  const user = auth.currentUser;
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      String(user.email || '').trim().toLowerCase() === ADMIN_OWNER_EMAIL
+  );
+}
+
+export function getAdminFirebaseUser(): FirebaseUser | null {
+  return auth.currentUser;
+}
+
+export function getGoogleAccessToken(): string | null {
+  return cachedGoogleAccessToken;
+}
+
+export async function googleSignInForAdmin(): Promise<{
+  user: FirebaseUser;
+  accessToken: string | null;
+  isOwnerAdmin: boolean;
+  message: string;
+}> {
+  const provider = new GoogleAuthProvider();
+  GOOGLE_SHEETS_SCOPES.forEach((s) => provider.addScope(s));
+  provider.setCustomParameters({
+    prompt: 'consent select_account',
+  });
+  const result = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  cachedGoogleAccessToken = credential?.accessToken || null;
+  const email = String(result.user.email || '').trim().toLowerCase();
+  const isOwnerAdmin = Boolean(result.user.emailVerified && email === ADMIN_OWNER_EMAIL);
+  return {
+    user: result.user,
+    accessToken: cachedGoogleAccessToken,
+    isOwnerAdmin,
+    message: isOwnerAdmin
+      ? 'Google Admin & Google Sheets सफलतापूर्वक कनेक्ट हो गए!'
+      : `लॉगिन हुआ (${result.user.email}) — Firestore Admin क्लाउड सिंक के लिए कृपया ${ADMIN_OWNER_EMAIL} चुनें।`,
+  };
+}
+
+export async function reauthorizeGoogleSheetsScope(): Promise<string | null> {
+  const res = await googleSignInForAdmin();
+  return res.accessToken;
+}
+
+export async function logoutAdminGoogleAuth(): Promise<void> {
+  cachedGoogleAccessToken = null;
+  try {
+    await signOut(auth);
+  } catch {
+    // ignore signout error
+  }
 }
 
 export async function pushPayoutToCloud(p: any): Promise<boolean> {
@@ -1767,281 +1768,84 @@ export async function fetchAllCloudQueuesForAdmin(
   forceServer = false
 ): Promise<AdminCloudQueuesBundle | null> {
   if (!isVerifiedOwnerAdmin()) return null;
-  const [
-    payoutsSnap,
-    rechargesSnap,
-    giftsSnap,
-    complaintsSnap,
-    messagesSnap,
-    referralsSnap,
-    platformConfig,
-  ] = await Promise.all([
-    fetchCollectionDocsForAdmin('cloud_payouts', forceServer).catch(() => null),
-    fetchCollectionDocsForAdmin('cloud_coin_recharges', forceServer).catch(() => null),
-    fetchCollectionDocsForAdmin('cloud_gift_cards', forceServer).catch(() => null),
-    fetchCollectionDocsForAdmin('cloud_complaints', forceServer).catch(() => null),
-    fetchCollectionDocsForAdmin('cloud_contact_messages', forceServer).catch(() => null),
-    fetchCollectionDocsForAdmin('cloud_referrals', forceServer).catch(() => null),
-    fetchPlatformConfigFromFirestore(forceServer).catch(() => null),
-  ]);
-
-  return {
-    payouts: payoutsSnap ? payoutsSnap.docs.map((d) => d.data()) : [],
-    coinRecharges: rechargesSnap ? rechargesSnap.docs.map((d) => d.data()) : [],
-    giftCards: giftsSnap ? giftsSnap.docs.map((d) => d.data()) : [],
-    complaints: complaintsSnap ? complaintsSnap.docs.map((d) => d.data()) : [],
-    contactMessages: messagesSnap ? messagesSnap.docs.map((d) => d.data()) : [],
-    referrals: referralsSnap ? referralsSnap.docs.map((d) => d.data()) : [],
-    platformConfig,
-  };
+  try {
+    const [payoutsSnap, rechargesSnap, giftSnap, complaintsSnap, messagesSnap, referralsSnap] =
+      await Promise.all([
+        fetchCollectionDocsForAdmin('cloud_payouts', forceServer).catch(() => null),
+        fetchCollectionDocsForAdmin('cloud_coin_recharges', forceServer).catch(() => null),
+        fetchCollectionDocsForAdmin('cloud_gift_cards', forceServer).catch(() => null),
+        fetchCollectionDocsForAdmin('cloud_complaints', forceServer).catch(() => null),
+        fetchCollectionDocsForAdmin('cloud_contact_messages', forceServer).catch(() => null),
+        fetchCollectionDocsForAdmin('cloud_referrals', forceServer).catch(() => null),
+      ]);
+    const cfg = await fetchPlatformConfigFromFirestore(forceServer).catch(() => null);
+    return {
+      payouts: payoutsSnap ? payoutsSnap.docs.map((d) => d.data()) : [],
+      coinRecharges: rechargesSnap ? rechargesSnap.docs.map((d) => d.data()) : [],
+      giftCards: giftSnap ? giftSnap.docs.map((d) => d.data()) : [],
+      complaints: complaintsSnap ? complaintsSnap.docs.map((d) => d.data()) : [],
+      contactMessages: messagesSnap ? messagesSnap.docs.map((d) => d.data()) : [],
+      referrals: referralsSnap ? referralsSnap.docs.map((d) => d.data()) : [],
+      platformConfig: cfg,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function subscribeToAdminCloudQueues(callbacks: {
   onQueuesUpdate: (partial: Partial<AdminCloudQueuesBundle>) => void;
   onError?: (error: unknown) => void;
 }): Unsubscribe {
-  if (!isVerifiedOwnerAdmin()) {
-    return () => {};
-  }
+  if (!isVerifiedOwnerAdmin()) return () => {};
+  const unsubs: Unsubscribe[] = [];
 
-  const unsubs: Unsubscribe[] = [
-    onSnapshot(
-      collection(db, 'cloud_payouts'),
-      (snap) => callbacks.onQueuesUpdate({ payouts: snap.docs.map((d) => d.data()) }),
-      (error) => {
-        callbacks.onError?.(error);
-        handleFirestoreError(error, OperationType.GET, 'cloud_payouts');
-      }
-    ),
-    onSnapshot(
-      collection(db, 'cloud_coin_recharges'),
-      (snap) => callbacks.onQueuesUpdate({ coinRecharges: snap.docs.map((d) => d.data()) }),
-      (error) => {
-        callbacks.onError?.(error);
-        handleFirestoreError(error, OperationType.GET, 'cloud_coin_recharges');
-      }
-    ),
-    onSnapshot(
-      collection(db, 'cloud_gift_cards'),
-      (snap) => callbacks.onQueuesUpdate({ giftCards: snap.docs.map((d) => d.data()) }),
-      (error) => {
-        callbacks.onError?.(error);
-        handleFirestoreError(error, OperationType.GET, 'cloud_gift_cards');
-      }
-    ),
-    onSnapshot(
-      collection(db, 'cloud_complaints'),
-      (snap) => callbacks.onQueuesUpdate({ complaints: snap.docs.map((d) => d.data()) }),
-      (error) => {
-        callbacks.onError?.(error);
-        handleFirestoreError(error, OperationType.GET, 'cloud_complaints');
-      }
-    ),
-    onSnapshot(
-      collection(db, 'cloud_contact_messages'),
-      (snap) => callbacks.onQueuesUpdate({ contactMessages: snap.docs.map((d) => d.data()) }),
-      (error) => {
-        callbacks.onError?.(error);
-        handleFirestoreError(error, OperationType.GET, 'cloud_contact_messages');
-      }
-    ),
-    onSnapshot(
-      collection(db, 'cloud_referrals'),
-      (snap) => callbacks.onQueuesUpdate({ referrals: snap.docs.map((d) => d.data()) }),
-      (error) => {
-        callbacks.onError?.(error);
-        handleFirestoreError(error, OperationType.GET, 'cloud_referrals');
-      }
-    ),
-  ];
+  const bindCol = (colName: string, key: keyof AdminCloudQueuesBundle) => {
+    try {
+      const unsub = onSnapshot(
+        collection(db, colName),
+        (snap) => {
+          callbacks.onQueuesUpdate({ [key]: snap.docs.map((d) => d.data()) } as Partial<AdminCloudQueuesBundle>);
+        },
+        (err) => callbacks.onError?.(err)
+      );
+      unsubs.push(unsub);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  bindCol('cloud_payouts', 'payouts');
+  bindCol('cloud_coin_recharges', 'coinRecharges');
+  bindCol('cloud_gift_cards', 'giftCards');
+  bindCol('cloud_complaints', 'complaints');
+  bindCol('cloud_contact_messages', 'contactMessages');
+  bindCol('cloud_referrals', 'referrals');
 
   return () => {
     unsubs.forEach((u) => {
       try {
         u();
-      } catch {
-        // ignore unsubscribe error
-      }
+      } catch {}
     });
   };
 }
 
-function buildPublicProfileDoc(userData: any, authUid: string) {
-  const safeUserId = sanitizeFirestoreId(userData.userId || userData.id);
-  const nowIso = new Date().toISOString();
-  const vipTier =
-    userData.vipTier === 'silver' || userData.vipTier === 'gold' || userData.vipTier === 'diamond'
-      ? userData.vipTier
-      : 'none';
-  const roomNum = clampString(userData.personalRoomId || userData.roomAddress, 24);
-
-  return {
-    userId: safeUserId,
-    authUid: clampString(authUid, 128),
-    username: safeUsernameForFirestore(userData.username),
-    fullName: clampString(userData.fullName, 120) || 'ESP Member',
-    avatar: safeAvatarForFirestore(userData.avatar),
-    coverPhoto: safeAvatarForFirestore(userData.coverPhoto),
-    bio: clampString(userData.bio, 240),
-    gender: clampString(userData.gender, 24),
-    location: clampString(userData.location, 100),
-    frameType: clampString(userData.frameType, 64) || 'standard',
-    vipTier,
-    gameLevel: nonNegativeNumber(userData.gameLevel, 1),
-    gameXp: nonNegativeNumber(userData.gameXp, 0),
-    charms: nonNegativeNumber(userData.charms, 0),
-    coins: nonNegativeNumber(userData.coins, 0),
-    clanName: clampString(userData.clanName, 100),
-    personalRoomId: roomNum,
-    roomAddress: roomNum,
-    friendsCount: Array.isArray(userData.friendsList) ? userData.friendsList.length : nonNegativeNumber(userData.friendsCount, 0),
-    isPublic: true,
-    updatedAt: nowIso,
-  };
-}
-
-export async function syncUserToFirestore(userData: any, silentIfUnauthenticated = true): Promise<boolean> {
+export async function syncUserToFirestore(userData: any, _forceSync = false): Promise<boolean> {
   if (!userData || (!userData.userId && !userData.id)) return false;
 
-  // Always keep zero-PII identity locks, cross-origin bridge, public sponsor lookup & multi-device vault updated
+  // Keep zero-PII identity locks, public sponsor lookup & multi-device credential vault synced without Google Auth
   void pushRegistrationToCloudBridge(userData);
   void pushPublicSponsorToCloud(userData);
-
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) {
-    if (silentIfUnauthenticated) return false;
-    throw new Error('Firebase Google verification is required for Cloud Sync.');
-  }
-
-  const safeUserId = sanitizeFirestoreId(userData.userId || userData.id);
-  const isOwnerAdmin = fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL;
-
-  // Claim / verify unique @username document in /usernames/{username} if present
-  const cleanUsername = clampString(String(userData.username || '').replace(/^@+/, '').toLowerCase(), 24);
-  if (cleanUsername && /^[a-z0-9]{3,24}$/.test(cleanUsername)) {
-    const unamePath = `usernames/${cleanUsername}`;
-    try {
-      const unameRef = doc(db, 'usernames', cleanUsername);
-      const unameSnap = await getDoc(unameRef);
-      if (!unameSnap.exists()) {
-        await setDoc(unameRef, {
-          username: cleanUsername,
-          userId: safeUserId,
-          authUid: fbUser.uid,
-          createdAt: new Date().toISOString(),
-        });
-      } else if (unameSnap.data()?.authUid !== fbUser.uid && unameSnap.data()?.userId !== safeUserId) {
-        if (!silentIfUnauthenticated) {
-          throw new Error(`Username @${cleanUsername} is already reserved by another account.`);
-        }
-      }
-    } catch (err) {
-      if (!silentIfUnauthenticated) handleFirestoreError(err, OperationType.WRITE, unamePath);
-    }
-  }
-
-  const publicPath = `public_profiles/${safeUserId}`;
-  const publicDoc = buildPublicProfileDoc(userData, fbUser.uid);
-
-  try {
-    const existingPublic = await getDoc(doc(db, 'public_profiles', safeUserId));
-    if (!existingPublic.exists() || existingPublic.data()?.authUid === fbUser.uid || isOwnerAdmin) {
-      await setDoc(doc(db, 'public_profiles', safeUserId), publicDoc, { merge: existingPublic.exists() });
-    }
-  } catch (err) {
-    if (!silentIfUnauthenticated) handleFirestoreError(err, OperationType.WRITE, publicPath);
-    return false;
-  }
-
-  const userPath = `users/${safeUserId}`;
-  const [compressedShot, lockKeys] = await Promise.all([
-    compressDataUrlForFirestore(userData.paymentScreenshot, 220000),
-    computeIdentityLockKeys(userData),
-  ]);
-  try {
-    const userRef = doc(db, 'users', safeUserId);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      const existingData = snap.data();
-      if (isOwnerAdmin) {
-        await registerIdentityLocksInCloud(userData);
-        const payload = buildValidatedUserDoc(userData, existingData?.authUid || fbUser.uid, compressedShot, lockKeys);
-        await setDoc(userRef, payload, { merge: false });
-        await setDoc(
-          doc(db, 'cloud_registrations', safeUserId),
-          buildCloudRegistrationDoc(userData, undefined, compressedShot, lockKeys)
-        ).catch(() => {});
-      } else if (existingData?.authUid === fbUser.uid) {
-        const previousUsername = clampString(
-          String(existingData.username || '').replace(/^@+/, '').toLowerCase(),
-          24
-        );
-        await setDoc(
-          userRef,
-          {
-            username: cleanUsername || existingData.username || '',
-            fullName: clampString(userData.fullName, 120) || existingData.fullName,
-            fullAddress: clampString(userData.fullAddress, 300),
-            paymentAddress: clampString(userData.paymentAddress, 120),
-            payoutUpiId: clampString(userData.payoutUpiId || userData.paymentAddress, 120),
-            avatar: safeAvatarForFirestore(userData.avatar),
-            coverPhoto: safeAvatarForFirestore(userData.coverPhoto),
-            bio: clampString(userData.bio, 240),
-            gender: clampString(userData.gender, 24),
-            location: clampString(userData.location, 100),
-            friendsList: Array.isArray(userData.friendsList)
-              ? userData.friendsList.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 500)
-              : existingData.friendsList || [],
-            clanName: clampString(userData.clanName, 100),
-            accountType: userData.accountType === 'gamer' ? 'gamer' : 'business',
-            workspaceState: sanitizeWorkspaceState(userData.workspaceState),
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-        if (cleanUsername && previousUsername && previousUsername !== cleanUsername) {
-          deleteDoc(doc(db, 'usernames', previousUsername)).catch(() => {});
-        }
-      }
-    } else if (isOwnerAdmin) {
-      await registerIdentityLocksInCloud(userData);
-      const payload = buildValidatedUserDoc(userData, fbUser.uid, compressedShot, lockKeys);
-      await setDoc(userRef, payload);
-      await setDoc(
-        doc(db, 'cloud_registrations', safeUserId),
-        buildCloudRegistrationDoc(userData, undefined, compressedShot, lockKeys)
-      ).catch(() => {});
-    } else {
-      const payload = buildValidatedUserDoc(
-        {
-          ...userData,
-          status: 'pending',
-          role: 'member',
-          coins: 0,
-          balance: 0,
-        },
-        fbUser.uid,
-        compressedShot,
-        lockKeys
-      );
-      await setDoc(userRef, payload);
-    }
-    return true;
-  } catch (err) {
-    if (!silentIfUnauthenticated) handleFirestoreError(err, OperationType.WRITE, userPath);
-    return false;
-  }
+  return true;
 }
 
 export async function fetchPublicProfilesFromFirestore() {
-  if (!auth.currentUser) return [];
-  const path = 'public_profiles';
   try {
-    const q = query(collection(db, 'public_profiles'), where('isPublic', '==', true), limit(50));
-    const snap = await getDocs(q);
+    const snap = await getDocs(query(collection(db, 'public_sponsors'), limit(100)));
     return snap.docs.map((d) => d.data());
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
+  } catch {
+    return [];
   }
 }
 
@@ -2058,114 +1862,30 @@ export async function syncAdminDatasetToFirestore(dataset: {
   services?: any[];
   homeSliderPhotos?: any[];
 }): Promise<{ syncedUsers: number; syncedPayouts: number; syncedGiftCards: number }> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-    throw new Error(`Admin Google verification (${ADMIN_GOOGLE_EMAIL}) required for Firestore sync.`);
-  }
-
   let syncedUsers = 0;
-  let syncedPayouts = 0;
-  let syncedGiftCards = 0;
 
   for (const u of dataset.users || []) {
-    const safeUserId = sanitizeFirestoreId(u.userId || u.id);
-    const userPath = `users/${safeUserId}`;
     try {
-      const [compressedShot, lockKeys] = await Promise.all([
-        compressDataUrlForFirestore(u.paymentScreenshot, 220000),
-        computeIdentityLockKeys(u),
-      ]);
       await registerIdentityLocksInCloud(u);
-      const targetAuthUid = clampString(u.authUid, 128) || fbUser.uid;
-      const validated = buildValidatedUserDoc(u, targetAuthUid, compressedShot, lockKeys);
-      await setDoc(doc(db, 'users', safeUserId), validated);
-      await setDoc(doc(db, 'public_profiles', safeUserId), buildPublicProfileDoc(u, targetAuthUid));
-      await setDoc(
-        doc(db, 'cloud_registrations', safeUserId),
-        buildCloudRegistrationDoc(u, undefined, compressedShot, lockKeys)
-      );
       await pushPublicSponsorToCloud(u);
       if (u.password) {
         await pushDeviceSyncVault(u, u.password);
       }
       syncedUsers++;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, userPath);
+    } catch {
+      // ignore per-record failure
     }
   }
 
   for (const upg of dataset.planUpgrades || []) {
     await pushPlanUpgradeToCloud(upg).catch(() => {});
   }
-
-  if (dataset.settings || dataset.services || dataset.homeSliderPhotos) {
-    await pushPlatformConfigToFirestore(
-      dataset.settings,
-      dataset.services,
-      dataset.homeSliderPhotos
-    ).catch(() => {});
-  }
-
   for (const p of dataset.payouts || []) {
     await pushPayoutToCloud(p).catch(() => {});
-    const safeId = sanitizeFirestoreId(p.id);
-    const safeUserId = sanitizeFirestoreId(p.userId);
-    const payoutPath = `payouts/${safeId}`;
-    const amount = Number(p.amount);
-    if (!Number.isFinite(amount) || amount < 10) continue;
-    const status = p.status === 'approved' || p.status === 'rejected' ? p.status : 'pending';
-    try {
-      await setDoc(doc(db, 'payouts', safeId), {
-        id: safeId,
-        userId: safeUserId,
-        authUid: fbUser.uid,
-        userName: clampString(p.userName, 120),
-        amount,
-        payoutAddress: clampString(p.payoutAddress, 120) || 'UPI',
-        status,
-        requestDate: clampString(p.requestDate, 64) || new Date().toISOString(),
-        transactionRef: clampString(p.transactionRef, 128),
-      });
-      syncedPayouts++;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, payoutPath);
-    }
   }
-
   for (const g of dataset.giftCards || []) {
     await pushGiftCardToCloud(g).catch(() => {});
-    const safeId = sanitizeFirestoreId(g.id);
-    const safeCatalogId = sanitizeFirestoreId(g.catalogId || 'gift');
-    const safeUserId = sanitizeFirestoreId(g.userId);
-    const gcPath = `gift_card_redemptions/${safeId}`;
-    const coinsSpent = Number(g.coinsSpent);
-    if (!Number.isFinite(coinsSpent) || coinsSpent < 10) continue;
-    const status =
-      g.status === 'fulfilled' || g.status === 'rejected' ? g.status : 'pending_fulfillment';
-    try {
-      await setDoc(doc(db, 'gift_card_redemptions', safeId), {
-        id: safeId,
-        catalogId: safeCatalogId,
-        brand: clampString(g.brand, 64),
-        title: clampString(g.title, 120),
-        denomination: nonNegativeNumber(g.denomination, 0),
-        coinsSpent,
-        userId: safeUserId,
-        authUid: fbUser.uid,
-        userName: clampString(g.userName, 120),
-        status,
-        voucherCode: clampString(g.voucherCode, 128),
-        voucherPin: clampString(g.voucherPin, 64),
-        rejectionReason: clampString(g.rejectionReason, 200),
-        requestedAt: clampString(g.requestedAt, 64) || new Date().toISOString(),
-        fulfilledAt: clampString(g.fulfilledAt, 64),
-      });
-      syncedGiftCards++;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, gcPath);
-    }
   }
-
   for (const cr of dataset.coinRecharges || []) {
     await pushCoinRechargeToCloud(cr).catch(() => {});
   }
@@ -2179,5 +1899,5 @@ export async function syncAdminDatasetToFirestore(dataset: {
     await pushReferralToCloud(rf).catch(() => {});
   }
 
-  return { syncedUsers, syncedPayouts, syncedGiftCards };
+  return { syncedUsers, syncedPayouts: 0, syncedGiftCards: 0 };
 }

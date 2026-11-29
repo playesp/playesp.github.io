@@ -100,6 +100,8 @@ import { DailyTasks } from '../components/DailyTasks.tsx';
 import { EspChatModal } from '../components/EspChatModal.tsx';
 import { InteractiveGameArenaModal, type GameKey } from '../components/games/InteractiveGameArenaModal.tsx';
 import { EspTypingAcademy } from '../components/games/EspTypingAcademy.tsx';
+import { LiveMultiplayerLounge } from '../components/games/LiveMultiplayerLounge.tsx';
+import { Virtual3DInteractionStage } from '../components/games/Virtual3DInteractionStage.tsx';
 import { COIN_RECHARGE_PACKS } from '../config/economy.ts';
 import { CreditCard as CreditCardIcon } from 'lucide-react';
 import { showToast } from '../services/toast.ts';
@@ -289,6 +291,8 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
   const [activeInteractiveGame, setActiveInteractiveGame] = useState<GameKey | null>(null);
   const [activeBoardGameModal, setActiveBoardGameModal] = useState<'bingo' | 'cards' | 'snake' | null>(null);
   const [showTypingAcademyModal, setShowTypingAcademyModal] = useState(false);
+  const [activeStudioView, setActiveStudioView] = useState<'none' | 'live_lounge' | 'studio_3d'>('none');
+  const [giftCashbackBanner, setGiftCashbackBanner] = useState<string | null>(null);
 
   useEffect(() => {
     onSubTabChange?.(activeTab);
@@ -298,6 +302,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     if (!initialSubTab || initialSubTab === 'overview') {
       return;
     }
+    setActiveStudioView('none');
     if (initialSubTab === 'games') {
       setActiveTab('games');
     } else if (initialSubTab === 'recharge_convert') {
@@ -405,7 +410,21 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
   const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
   const [showHostSettingsModal, setShowHostSettingsModal] = useState(false);
   const [editTopicInput, setEditTopicInput] = useState('');
+  const [seatInviteBusyUserId, setSeatInviteBusyUserId] = useState<string | null>(null);
+  const [roomAdminBusyUserId, setRoomAdminBusyUserId] = useState<string | null>(null);
   const roomBootstrappedRef = useRef<string>('');
+
+  const isCurrentRoomOwner =
+    activeRoomHostId === user.userId || user.userId === 'EMO-MOM-MMO';
+  const currentRoomAdmins: string[] = Array.isArray(activeRoomDetail?.adminUserIds)
+    ? activeRoomDetail.adminUserIds
+    : [];
+  const currentRoomLevel = Math.max(1, Number(activeRoomDetail?.roomLevel || 1));
+  const currentRoomMaxAdminSlots = Number(
+    activeRoomDetail?.maxAdminSlots || 1 + currentRoomLevel
+  );
+  const isCurrentRoomAdmin =
+    isCurrentRoomOwner || currentRoomAdmins.includes(user.userId);
   
   // New Room Creation Form
   const [newRoomTitle, setNewRoomTitle] = useState('');
@@ -764,29 +783,21 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     return () => clearInterval(timer);
   }, [user.userId, currentRoomId, roomsSearchQuery]);
 
-  // Speaking wave simulation for other active speakers
+  // Real microphone level drives current user speaking ring (no fake Math.random speaking simulations)
   useEffect(() => {
-    const interval = setInterval(() => {
-      setSeats(prev =>
-        prev.map((s, idx) => {
-          if (s.userId && !s.isMuted) {
-            // For my own seat, speak state is driven by real physical microphone level!
-            if (mySeatIndex === idx) {
-              return { ...s, isSpeaking: micLevel > 15 };
-            }
-            return { ...s, isSpeaking: Math.random() > 0.4 };
-          }
-          return s;
-        })
-      );
-      if (activeRoomHostId === user.userId) {
-        setHostSpeaking(micLevel > 15);
-      } else {
-        setHostSpeaking(Math.random() > 0.3);
-      }
-    }, 1200);
-
-    return () => clearInterval(interval);
+    setSeats(prev =>
+      prev.map((s, idx) => {
+        if (s.userId && !s.isMuted && mySeatIndex === idx) {
+          return { ...s, isSpeaking: micLevel > 15 };
+        }
+        return s.isSpeaking ? { ...s, isSpeaking: false } : s;
+      })
+    );
+    if (activeRoomHostId === user.userId) {
+      setHostSpeaking(micLevel > 15);
+    } else {
+      setHostSpeaking(false);
+    }
   }, [mySeatIndex, micLevel, activeRoomHostId, user.userId]);
 
   // ==============================================================
@@ -1220,9 +1231,17 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         gift.icon,
         explicitTargetUserId,
         count,
-        { context: 'voice_room', roomId: currentRoomId }
+        { context: 'voice_room', roomId: currentRoomId, comboStreak: newCombo }
       );
-      const updatedCoins = res?.coins ?? Math.max(0, (user.coins || 0) - cost);
+      const cashbackCoins = Number(res?.cashbackCoins || 0);
+      const cashbackMessage =
+        typeof res?.cashbackMessage === 'string' && res.cashbackMessage.trim()
+          ? res.cashbackMessage.trim()
+          : cashbackCoins > 0
+            ? `🪙 Gift Combo Return: +${cashbackCoins} Coins वापस मिले!`
+            : '';
+
+      const updatedCoins = res?.coins ?? Math.max(0, (user.coins || 0) - cost + cashbackCoins);
       onUpdateUser({
         ...user,
         coins: updatedCoins,
@@ -1248,7 +1267,16 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
       });
 
       const comboText = newCombo >= 2 ? `🔥 [COMBO x${newCombo}! ${multiplier}x] (+${bonusCharms} Bonus!)` : '';
-      setGiftAnnouncement(`🎁 ${user.fullName} ने ${target} को ${count}x ${gift.hindiName} भेजा! (+${totalCharmsAwarded}✨) ${comboText}`);
+      const cashbackSuffix = cashbackMessage ? ` · ${cashbackMessage}` : '';
+      setGiftAnnouncement(`🎁 ${user.fullName} ने ${target} को ${count}x ${gift.hindiName} भेजा! (+${totalCharmsAwarded}✨) ${comboText}${cashbackSuffix}`);
+
+      if (cashbackCoins > 0 && cashbackMessage) {
+        showToast(cashbackMessage, 'success');
+        setGiftCashbackBanner(cashbackMessage);
+        setTimeout(() => {
+          setGiftCashbackBanner((prev) => (prev === cashbackMessage ? null : prev));
+        }, 5500);
+      }
 
       if (settingsUsed.showRapidButton) {
         setRapidComboTarget({
@@ -1441,6 +1469,96 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
 
   const handleHostKickSeat = (seatIdx: number) =>
     handleHostSeatAction('kick', seatIdx);
+
+  // Room Owner: Promote or Demote Room Admins (Max slots = 1 + roomLevel)
+  const handleManageRoomAdmin = async (
+    targetUserId: string,
+    action: 'promote' | 'demote'
+  ) => {
+    if (!isCurrentRoomOwner) {
+      showToast('केवल रूम मालिक ही रूम एडमिन जोड़ या हटा सकते हैं।', 'error');
+      return;
+    }
+    setRoomAdminBusyUserId(targetUserId);
+    try {
+      const res = await api.manageVoiceRoomAdmins(
+        currentRoomId,
+        user.userId,
+        targetUserId,
+        action
+      );
+      if (res?.success) {
+        if (res.room) setActiveRoomDetail(res.room);
+        await loadVoiceRoomData(currentRoomId);
+        playSynthesizedChime('win');
+        showToast(res.message || '🛡️ रूम एडमिन सूची अपडेट हो गई!', 'success');
+      } else {
+        showToast(res?.message || 'रूम एडमिन अपडेट नहीं हो सका', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'रूम एडमिन अपडेट में त्रुटि', 'error');
+    } finally {
+      setRoomAdminBusyUserId(null);
+    }
+  };
+
+  // Owner or Room Admin: Invite / Place Audience Visitor onto Mic Seat
+  const handleInviteVisitorToSeat = async (
+    targetUserId: string,
+    seatIndex?: number
+  ) => {
+    if (!isCurrentRoomAdmin) {
+      showToast('केवल रूम मालिक या रूम एडमिन ही सीट पर बुला सकते हैं।', 'error');
+      return;
+    }
+    setSeatInviteBusyUserId(targetUserId);
+    try {
+      const res = await api.inviteVisitorToVoiceSeat(
+        currentRoomId,
+        user.userId,
+        targetUserId,
+        seatIndex
+      );
+      if (res?.success) {
+        if (res.seats) setSeats(res.seats);
+        if (res.room) setActiveRoomDetail(res.room);
+        if (res.chatMessages) setRoomChatMessages(res.chatMessages);
+        playSynthesizedChime('win');
+        showToast(res.message || '🎙️ सदस्य को माइक सीट पर बैठाया गया!', 'success');
+      } else {
+        showToast(res?.message || 'सीट पर आमंत्रित नहीं किया जा सका', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'सीट आमंत्रण में त्रुटि', 'error');
+    } finally {
+      setSeatInviteBusyUserId(null);
+    }
+  };
+
+  // Owner or Room Admin: Sync Active Stage Game for everyone in the Voice Room
+  const handleSetStageGame = async (
+    gameKey: string | null,
+    gameTitle?: string
+  ) => {
+    if (!isCurrentRoomAdmin) {
+      showToast('केवल रूम मालिक या रूम एडमिन ही स्टेज गेम शुरू कर सकते हैं।', 'warning');
+      return;
+    }
+    try {
+      const res = await api.setVoiceRoomStageGame(
+        currentRoomId,
+        user.userId,
+        gameKey,
+        gameTitle
+      );
+      if (res?.success && res.room) {
+        setActiveRoomDetail(res.room);
+        if (res.chatMessages) setRoomChatMessages(res.chatMessages);
+      }
+    } catch {
+      // ignore non-fatal sync
+    }
+  };
 
   const handleSetYouTubeVideo = async (youtubeUrl: string) => {
     try {
@@ -1943,6 +2061,15 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         </div>
       )}
 
+      {giftCashbackBanner && (
+        <div className="fixed top-44 left-1/2 transform -translate-x-1/2 z-[62] pointer-events-none animate-fadeIn">
+          <div className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 border-2 border-emerald-200 shadow-2xl text-white text-xs sm:text-sm font-black flex items-center gap-2">
+            <span>🪙</span>
+            <span>{giftCashbackBanner}</span>
+          </div>
+        </div>
+      )}
+
       {/* Post-Send Interactive Rapid-Tap Combo Button (appears after sending a gift when enabled) */}
       {rapidComboTarget && (
         <div className="fixed bottom-24 right-4 z-[65] flex flex-col items-end gap-1.5">
@@ -2085,6 +2212,44 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
               >
                 <span>🎨</span>
                 <span>Avatar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveStudioView(prev => (prev === 'live_lounge' ? 'none' : 'live_lounge'))}
+                className={`px-2 sm:px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold border flex items-center space-x-1 transition cursor-pointer whitespace-nowrap ${
+                  activeStudioView === 'live_lounge'
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
+                }`}
+                title="Live WebRTC Voice & Multiplayer Lounge"
+              >
+                <span>🎙️</span>
+                <span>Live Lounge</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveStudioView(prev => (prev === 'studio_3d' ? 'none' : 'studio_3d'))}
+                className={`px-2 sm:px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold border flex items-center space-x-1 transition cursor-pointer whitespace-nowrap ${
+                  activeStudioView === 'studio_3d'
+                    ? 'bg-rose-600 border-rose-600 text-white'
+                    : 'bg-pink-50 hover:bg-pink-100 border-pink-200 text-rose-700'
+                }`}
+                title="3D / 4D Interactive Body & Emotes Studio"
+              >
+                <span>🎭</span>
+                <span>3D Stage</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowRoomStoreModal(true)}
+                className="px-2 sm:px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 flex items-center space-x-1 transition cursor-pointer whitespace-nowrap"
+                title="ESP PLAY Shop: Rings, Tokens & Room Themes"
+              >
+                <span>💍</span>
+                <span>Shop</span>
               </button>
 
               <div className="bg-[#f9fafb] px-2.5 py-1 rounded-md border border-slate-200 flex items-center space-x-1.5 min-h-[34px]">
@@ -2233,6 +2398,93 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
 
       {/* Main Content Area */}
       <div className="w-full max-w-6xl px-2.5 sm:px-4 mt-3 sm:mt-4">
+        {activeStudioView !== 'none' ? (
+          <div className="space-y-3 animate-fadeIn">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setActiveStudioView('none')}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>← Back to ESP PLAY</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveStudioView('live_lounge')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
+                    activeStudioView === 'live_lounge'
+                      ? 'bg-[#2874f0] border-[#2874f0] text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  🎙️ Live Voice Lounge
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStudioView('studio_3d')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
+                    activeStudioView === 'studio_3d'
+                      ? 'bg-rose-600 border-rose-600 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  🎭 3D / 4D Body Studio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRoomStoreModal(true)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 cursor-pointer"
+                >
+                  💍 Shop
+                </button>
+              </div>
+            </div>
+
+            {activeStudioView === 'live_lounge' && (
+              <LiveMultiplayerLounge
+                user={user}
+                onUpdateUser={onUpdateUser}
+                onOpenPlayerProfile={(p) => handleOpenPlayerModal(p.userId, p)}
+                onOpenFriendsInvite={() => setShowEspChatModal(true)}
+                onOpenBuyCoins={() => {
+                  setActiveStudioView('none');
+                  setActiveTab('recharge_convert');
+                }}
+              />
+            )}
+
+            {activeStudioView === 'studio_3d' && (
+              <Virtual3DInteractionStage
+                currentUser={user}
+                partners={realPlayers
+                  .filter((p) => p.userId !== user.userId)
+                  .map((p) => ({
+                    userId: p.userId,
+                    fullName: p.fullName,
+                  }))}
+                onBroadcastEmote={(emoji, label) => {
+                  setSoundEffectToast(`${emoji} 3D Action: ${label}`);
+                  setTimeout(() => setSoundEffectToast(null), 2600);
+                  if (currentRoomId) {
+                    api
+                      .sendVoiceRoomChat(
+                        user.userId,
+                        `${emoji} 3D Action: ${label}`,
+                        false,
+                        currentRoomId
+                      )
+                      .then((res: any) => {
+                        if (res?.roomPayload) applyVoiceRoomPayload(res.roomPayload);
+                      })
+                      .catch(() => {});
+                  }
+                }}
+              />
+            )}
+          </div>
+        ) : (
+          <>
         {/* ============================================================== */}
         {/* TAB 1: ESP PLAY PERSONAL FIXED VOICE ROOM STAGE                */}
         {/* ============================================================== */}
@@ -2283,10 +2535,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                   onSeatClick={(seat, idx) => {
                     if (!seat.userId) {
                       if (seat.isLocked) {
-                        if (activeRoomHostId === user.userId || user.userId === 'EMO-MOM-MMO') {
+                        if (isCurrentRoomAdmin) {
                           handleHostSeatAction('unlock_seat', idx);
                         } else {
-                          showToast('🔒 यह सीट रूम मालिक द्वारा लॉक की गई है।', 'warning');
+                          showToast('🔒 यह सीट रूम मालिक या एडमिन द्वारा लॉक की गई है।', 'warning');
                         }
                         return;
                       }
@@ -2342,7 +2594,9 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                   onUpgradeRoomTier={handleUpgradeRoomTier}
                   onOpenRelationships={() => setShowRelationshipsModal(true)}
                   onOpenFamily={() => setShowFamilyHubModal(true)}
+                  canManageStageGames={isCurrentRoomAdmin}
                   onQuickOpenMiniGame={() => setShowStageGameOverlay(true)}
+                  onClearActiveStageGame={() => handleSetStageGame(null)}
                 />
 
                 {soundEffectToast && (
@@ -2363,25 +2617,43 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                       <PlusCircle className="w-3.5 h-3.5 shrink-0" />
                       <span>नया रूम बनाएं</span>
                     </button>
-                    <button
-                      onClick={() => setShowStageGameOverlay(!showStageGameOverlay)}
-                      className="bg-[#f5f8ff] hover:bg-blue-100 text-[#2874f0] border border-blue-200 px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Stage Games</span>
-                    </button>
-                    <button
-                      onClick={() => setShowWerewolfModal(true)}
-                      className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      🐺 भेड़िया गेम
-                    </button>
-                    <button
-                      onClick={() => setShowSpyGameModal(true)}
-                      className="bg-emerald-50 hover:bg-emerald-100 text-[#388e3c] border border-emerald-200 px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      🕵️ जासूस कौन?
-                    </button>
+                    {isCurrentRoomAdmin ? (
+                      <>
+                        <button
+                          onClick={() => setShowStageGameOverlay(!showStageGameOverlay)}
+                          className="bg-[#f5f8ff] hover:bg-blue-100 text-[#2874f0] border border-blue-200 px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Stage Games</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            handleSetStageGame('werewolf', '🐺 भेड़िया गेम (Werewolf)');
+                            setShowWerewolfModal(true);
+                          }}
+                          className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          🐺 भेड़िया गेम
+                        </button>
+                        <button
+                          onClick={() => {
+                            handleSetStageGame('spy', '🕵️ जासूस कौन? (Who is the Spy?)');
+                            setShowSpyGameModal(true);
+                          }}
+                          className="bg-emerald-50 hover:bg-emerald-100 text-[#388e3c] border border-emerald-200 px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          🕵️ जासूस कौन?
+                        </button>
+                      </>
+                    ) : (
+                      <span
+                        className="px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] font-bold bg-slate-100 text-slate-600 border border-slate-200 flex items-center gap-1 whitespace-nowrap"
+                        title="स्टेज गेम्स केवल रूम मालिक या रूम एडमिन ही शुरू कर सकते हैं"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Stage Games (Owner/Admin Only)</span>
+                      </span>
+                    )}
                     <button
                       onClick={() => setShowTimedChestModal(true)}
                       className="bg-[#ffe500] hover:bg-yellow-300 text-[#212121] px-2.5 py-1.5 min-h-[34px] rounded-md text-[10.5px] sm:text-xs font-bold cursor-pointer whitespace-nowrap"
@@ -2426,11 +2698,11 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                   </div>
                 )}
 
-                {showStageGameOverlay && (
+                {showStageGameOverlay && isCurrentRoomAdmin && (
                   <div className="bg-[#f9fafb] p-3.5 rounded-md border border-slate-200 animate-fadeIn">
                     <div className="flex items-center justify-between pb-2 border-b border-slate-200">
                       <span className="text-xs font-bold text-[#212121]">
-                        🎮 STAGE MINI-GAME BATTLE (स्टेज पर गेम खेलें)
+                        🎮 STAGE MINI-GAME BATTLE (Owner / Room Admin Control)
                       </span>
                       <button
                         onClick={() => setShowStageGameOverlay(false)}
@@ -2441,14 +2713,20 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2.5">
                       <button
-                        onClick={() => setShowSpyGameModal(true)}
+                        onClick={() => {
+                          handleSetStageGame('spy', '🕵️ जासूस कौन? (Who is the Spy)');
+                          setShowSpyGameModal(true);
+                        }}
                         className="bg-[#2874f0] hover:bg-[#1c62d6] p-2 rounded-sm text-center text-xs font-bold text-white cursor-pointer"
                       >
                         <div>🕵️ जासूस कौन?</div>
                         <div className="text-[9px] text-blue-100">Who is the Spy</div>
                       </button>
                       <button
-                        onClick={() => handlePlayGame('Lucky Dice', 'seven')}
+                        onClick={() => {
+                          handleSetStageGame('lucky_dice', '🎲 Lucky 7 Dice');
+                          handlePlayGame('Lucky Dice', 'seven');
+                        }}
                         disabled={isGameSpinning}
                         className="bg-[#fb641b] hover:bg-[#e8550f] p-2 rounded-sm text-center text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
                       >
@@ -2456,7 +2734,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                         <div className="text-[9px] text-orange-100">50 Coins • 5x Win</div>
                       </button>
                       <button
-                        onClick={() => handlePlayGame('Spin & Win')}
+                        onClick={() => {
+                          handleSetStageGame('instant_spin', '🎡 Instant Spin');
+                          handlePlayGame('Spin & Win');
+                        }}
                         disabled={isGameSpinning}
                         className="bg-[#2874f0] hover:bg-[#1c62d6] p-2 rounded-sm text-center text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
                       >
@@ -2464,7 +2745,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                         <div className="text-[9px] text-blue-100">50 Coins • Up to 10x</div>
                       </button>
                       <button
-                        onClick={() => handlePlayGame('Coin Flip', 'heads')}
+                        onClick={() => {
+                          handleSetStageGame('coin_flip', '🪙 Heads Flip');
+                          handlePlayGame('Coin Flip', 'heads');
+                        }}
                         disabled={isGameSpinning}
                         className="bg-[#388e3c] hover:bg-emerald-700 p-2 rounded-sm text-center text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
                       >
@@ -2476,10 +2760,21 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                 )}
 
                 <VoiceRoomMediaStage
-                  isHost={activeRoomHostId === user.userId}
-                  onOpenSpyGame={() => setShowSpyGameModal(true)}
-                  onOpenWerewolfGame={() => setShowWerewolfModal(true)}
-                  onOpenDailySpin={() => setShowDailySpinModal(true)}
+                  isHost={isCurrentRoomOwner}
+                  canManageStageGames={isCurrentRoomAdmin}
+                  userId={user.userId}
+                  onOpenSpyGame={() => {
+                    handleSetStageGame('spy', '🕵️ जासूस कौन? (Who is the Spy?)');
+                    setShowSpyGameModal(true);
+                  }}
+                  onOpenWerewolfGame={() => {
+                    handleSetStageGame('werewolf', '🐺 भेड़िया गेम (Werewolf)');
+                    setShowWerewolfModal(true);
+                  }}
+                  onOpenDailySpin={() => {
+                    handleSetStageGame('daily_spin', '🎰 डेली लकी स्पिन');
+                    setShowDailySpinModal(true);
+                  }}
                   onOpenStageGameOverlay={() => setShowStageGameOverlay(true)}
                   onSoundboardEffect={playSoundEffect}
                 />
@@ -2493,7 +2788,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     <button onClick={() => playSoundEffect('😂', 'Laugh')} className="p-1.5 bg-[#f1f3f6] hover:bg-blue-50 rounded-sm text-sm border border-slate-300 cursor-pointer" title="Laugh">😂</button>
                     <button onClick={() => playSoundEffect('🏆', 'Victory')} className="p-1.5 bg-[#f1f3f6] hover:bg-blue-50 rounded-sm text-sm border border-slate-300 cursor-pointer" title="Trophy">🏆</button>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center flex-wrap gap-1.5">
                     <button
                       onClick={() => setDesignModalState({ isOpen: true, tab: 'invite' })}
                       className="px-2.5 py-1 rounded-sm bg-[#388e3c] hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
@@ -2501,7 +2796,20 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                       <UserPlus className="w-3 h-3" />
                       <span>इनवाइट फ्रेंड्स</span>
                     </button>
-                    {(activeRoomHostId === user.userId || user.userId === 'EMO-MOM-MMO') && (
+                    {isCurrentRoomAdmin && (
+                      <button
+                        onClick={() => setShowHostSettingsModal(true)}
+                        className="px-2.5 py-1 rounded-sm bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Shield className="w-3 h-3 text-amber-300" />
+                        <span>
+                          {isCurrentRoomOwner
+                            ? `एडमिन व सीट्स (${currentRoomAdmins.length}/${currentRoomMaxAdminSlots})`
+                            : 'रूम एडमिन कंट्रोल्स'}
+                        </span>
+                      </button>
+                    )}
+                    {isCurrentRoomOwner && (
                       <button
                         onClick={() => setDesignModalState({ isOpen: true, tab: 'design' })}
                         className="px-2.5 py-1 rounded-sm bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
@@ -2701,6 +3009,9 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
               onOpenAdmin={onOpenAdmin}
               onLogout={onLogout}
               onOpenTypingAcademy={() => setShowTypingAcademyModal(true)}
+              onOpenLiveLounge={() => setActiveStudioView('live_lounge')}
+              onOpen3DStudio={() => setActiveStudioView('studio_3d')}
+              onOpenShop={() => setShowRoomStoreModal(true)}
             />
           </div>
         )}
@@ -3306,6 +3617,8 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
             />
           </div>
         )}
+          </>
+        )}
       </div>
 
       {/* ============================================================== */}
@@ -3468,59 +3781,111 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                 </div>
               </div>
 
-              {/* Real Registered Players */}
-              {realPlayers.map((mbr) => (
-                <div
-                  key={mbr.userId}
-                  className="bg-white hover:bg-[#f5f8ff] p-2.5 rounded-sm border border-slate-200 flex items-center justify-between text-xs transition cursor-pointer shadow-2xs"
-                  onClick={() => {
-                    setShowAudienceModal(false);
-                    handleOpenPlayerModal(mbr.userId, mbr);
-                  }}
-                >
-                  <div className="flex items-center space-x-2.5">
-                    <img
-                      src={mbr.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${mbr.userId}`}
-                      alt={mbr.fullName}
-                      className="w-9 h-9 rounded-full object-cover bg-[#f5f8ff] border border-blue-200"
-                    />
-                    <div>
-                      <div className="font-bold text-[#212121] flex items-center space-x-1">
-                        <span>{mbr.fullName}</span>
-                        <span className="text-[9px] text-[#2874f0] bg-blue-50 border border-blue-200 px-1 rounded-xs font-mono font-bold">Lvl {mbr.gameLevel || 1}</span>
-                      </div>
-                      <div className="text-[10px] text-[#878787] flex items-center space-x-1">
-                        <span className="font-mono text-[#2874f0]">{mbr.userId}</span>
-                        <span>•</span>
-                        <span className="text-[#388e3c] font-semibold">{mbr.chosenServiceName || 'ESP Member'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center space-x-1.5" onClick={e => e.stopPropagation()}>
-                    <button
+              {/* Real Registered Players & Room Visitors */}
+              {realPlayers
+                .filter((mbr) => mbr.userId !== activeRoomHostId)
+                .map((mbr) => {
+                  const isTargetAdmin = currentRoomAdmins.includes(mbr.userId);
+                  const isAlreadyOnSeat = seats.some((s) => s.userId === mbr.userId);
+                  return (
+                    <div
+                      key={mbr.userId}
+                      className="bg-white hover:bg-[#f5f8ff] p-2.5 rounded-sm border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs transition cursor-pointer shadow-2xs"
                       onClick={() => {
                         setShowAudienceModal(false);
                         handleOpenPlayerModal(mbr.userId, mbr);
                       }}
-                      className="bg-[#2874f0] hover:bg-[#1c62d6] text-white px-2.5 py-1 text-[10px] font-bold rounded-sm cursor-pointer"
                     >
-                      Profile
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowGiftModal(true);
-                        setGiftTarget(mbr.fullName);
-                        setShowAudienceModal(false);
-                      }}
-                      className="bg-[#fb641b] hover:bg-[#e8550f] text-white px-2.5 py-1 text-[10px] font-bold rounded-sm flex items-center space-x-1 cursor-pointer"
-                    >
-                      <Gift className="w-3 h-3" />
-                      <span>Gift</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                      <div className="flex items-center space-x-2.5 min-w-0">
+                        <img
+                          src={mbr.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${mbr.userId}`}
+                          alt={mbr.fullName}
+                          className="w-9 h-9 rounded-full object-cover bg-[#f5f8ff] border border-blue-200 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#212121] flex items-center flex-wrap gap-1">
+                            <span className="truncate">{mbr.fullName}</span>
+                            <span className="text-[9px] text-[#2874f0] bg-blue-50 border border-blue-200 px-1 rounded-xs font-mono font-bold">
+                              Lvl {mbr.gameLevel || 1}
+                            </span>
+                            {isTargetAdmin && (
+                              <span className="text-[9px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 rounded-xs font-bold">
+                                🛡️ Room Admin
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#878787] flex items-center space-x-1">
+                            <span className="font-mono text-[#2874f0]">{mbr.userId}</span>
+                            <span>•</span>
+                            <span className="text-[#388e3c] font-semibold">{mbr.chosenServiceName || 'ESP Member'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center flex-wrap gap-1.5" onClick={e => e.stopPropagation()}>
+                        {isCurrentRoomAdmin && !isAlreadyOnSeat && (
+                          <button
+                            type="button"
+                            disabled={seatInviteBusyUserId === mbr.userId}
+                            onClick={() => handleInviteVisitorToSeat(mbr.userId)}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 text-[10px] font-bold rounded-sm cursor-pointer disabled:opacity-50"
+                            title="खाली माइक सीट पर बैठाएं"
+                          >
+                            {seatInviteBusyUserId === mbr.userId ? '...' : '🎙️ सीट दें'}
+                          </button>
+                        )}
+                        {isCurrentRoomOwner && (
+                          <button
+                            type="button"
+                            disabled={roomAdminBusyUserId === mbr.userId}
+                            onClick={() =>
+                              handleManageRoomAdmin(
+                                mbr.userId,
+                                isTargetAdmin ? 'demote' : 'promote'
+                              )
+                            }
+                            className={`px-2 py-1 text-[10px] font-bold rounded-sm border cursor-pointer disabled:opacity-50 ${
+                              isTargetAdmin
+                                ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                            }`}
+                            title={
+                              isTargetAdmin
+                                ? 'रूम एडमिन से हटाएं'
+                                : `रूम एडमिन बनाएं (${currentRoomAdmins.length}/${currentRoomMaxAdminSlots})`
+                            }
+                          >
+                            {roomAdminBusyUserId === mbr.userId
+                              ? '...'
+                              : isTargetAdmin
+                              ? '🛡️ Admin हटाएं'
+                              : '🛡️ Admin बनाएं'}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            setShowAudienceModal(false);
+                            handleOpenPlayerModal(mbr.userId, mbr);
+                          }}
+                          className="bg-[#2874f0] hover:bg-[#1c62d6] text-white px-2.5 py-1 text-[10px] font-bold rounded-sm cursor-pointer"
+                        >
+                          Profile
+                        </button>
+                        <button
+                          onClick={() => {
+                            setShowGiftModal(true);
+                            setGiftTarget(mbr.fullName);
+                            setShowAudienceModal(false);
+                          }}
+                          className="bg-[#fb641b] hover:bg-[#e8550f] text-white px-2.5 py-1 text-[10px] font-bold rounded-sm flex items-center space-x-1 cursor-pointer"
+                        >
+                          <Gift className="w-3 h-3" />
+                          <span>Gift</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -4196,7 +4561,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                                 className="px-4 py-2 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white font-black text-xs shadow-sm transition flex items-center justify-center gap-1 cursor-pointer"
                               >
                                 <LogIn className="w-3.5 h-3.5" />
-                                <span>Join Room</span>
+                                <span>{room.hostUserId === user.userId ? 'मेरा रूम खोलें' : 'Join Room'}</span>
                               </button>
                             )}
                           </div>
@@ -4210,8 +4575,8 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         </div>
       )}
 
-      {/* 3. Room Host Settings Modal */}
-      {showHostSettingsModal && (
+      {/* 3. Room Host & Admin Settings Modal */}
+      {showHostSettingsModal && isCurrentRoomAdmin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fade-in">
           <div className="bg-white border border-slate-200 rounded-md max-w-lg w-full shadow-2xl relative max-h-[90vh] overflow-y-auto text-[#212121]">
             <div className="bg-[#2874f0] px-5 py-4 flex items-center justify-between text-white">
@@ -4220,9 +4585,13 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                   <Settings className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black">होस्ट कंट्रोल्स एवं सेटिंग्स</h3>
+                  <h3 className="text-base font-black">
+                    {isCurrentRoomOwner
+                      ? 'रूम मालिक कंट्रोल्स एवं एडमिन सेटिंग्स'
+                      : 'रूम एडमिन कंट्रोल्स एवं सीट प्रबंधन'}
+                  </h3>
                   <p className="text-[11px] text-blue-100 font-bold">
-                    कमरा: {activeRoomTitle}
+                    कमरा: {activeRoomTitle} • Lvl {currentRoomLevel} (🛡️ {currentRoomAdmins.length}/{currentRoomMaxAdminSlots} Admins)
                   </p>
                 </div>
               </div>
@@ -4234,9 +4603,9 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
               </button>
             </div>
 
-            <div className="p-5">
+            <div className="p-5 space-y-4">
               {/* Change Topic */}
-              <div className="p-4 rounded-sm bg-[#f9fafb] border border-slate-200 mb-4 space-y-3">
+              <div className="p-4 rounded-sm bg-[#f9fafb] border border-slate-200 space-y-3">
                 <div className="text-xs font-bold text-[#212121] flex items-center gap-1.5">
                   📝 चर्चा का विषय बदलें (Update Topic)
                 </div>
@@ -4257,16 +4626,88 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                 </div>
               </div>
 
+              {/* Room Level & Room Admins Panel (Owner Only) */}
+              {isCurrentRoomOwner && (
+                <div className="p-4 rounded-sm bg-indigo-50/60 border border-indigo-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
+                        <Shield className="w-4 h-4 text-indigo-600" />
+                        <span>रूम एडमिन प्रबंधन (Room Admins)</span>
+                      </div>
+                      <p className="text-[10px] text-indigo-700 mt-0.5">
+                        Room Level {currentRoomLevel}: कुल {currentRoomMaxAdminSlots} एडमिन स्लॉट उपलब्ध (लेवल बढ़ने पर +1 एडमिन स्लॉट जुड़ता है)
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-black font-mono shrink-0">
+                      {currentRoomAdmins.length}/{currentRoomMaxAdminSlots}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {realPlayers
+                      .filter((p) => p.userId !== activeRoomHostId)
+                      .map((p) => {
+                        const isAdm = currentRoomAdmins.includes(p.userId);
+                        return (
+                          <div
+                            key={p.userId}
+                            className="flex items-center justify-between gap-2 p-2 rounded-sm bg-white border border-slate-200 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <img
+                                src={p.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${p.userId}`}
+                                alt={p.fullName}
+                                className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-bold text-[#212121] truncate">{p.fullName}</div>
+                                <div className="text-[9px] font-mono text-slate-500">{p.userId}</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={
+                                roomAdminBusyUserId === p.userId ||
+                                (!isAdm && currentRoomAdmins.length >= currentRoomMaxAdminSlots)
+                              }
+                              onClick={() =>
+                                handleManageRoomAdmin(p.userId, isAdm ? 'demote' : 'promote')
+                              }
+                              className={`px-2.5 py-1 rounded-sm text-[10px] font-bold border cursor-pointer disabled:opacity-50 shrink-0 ${
+                                isAdm
+                                  ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                                  : 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+                              }`}
+                            >
+                              {roomAdminBusyUserId === p.userId
+                                ? '...'
+                                : isAdm
+                                ? 'एडमिन हटाएं'
+                                : 'एडमिन बनाएं'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    {realPlayers.filter((p) => p.userId !== activeRoomHostId).length === 0 && (
+                      <div className="text-[11px] text-slate-500 text-center py-2">
+                        अन्य सदस्य जुड़ने पर यहाँ से उन्हें रूम एडमिन बनाया जा सकता है।
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Manage Seats (0-based seatIdx) */}
               <div className="p-4 rounded-sm bg-[#f9fafb] border border-slate-200 space-y-3">
                 <div className="text-xs font-bold text-[#212121]">
-                  🎙️ सीट्स प्रबंधन (Mute, Lock & Kick Members)
+                  🎙️ सीट्स प्रबंधन (Mute, Lock, Kick & Invite to Seat)
                 </div>
                 <div className="space-y-2">
                   {seats.map((seat, idx) => (
                     <div
                       key={seat.seatNumber}
-                      className="flex items-center justify-between p-2.5 rounded-sm bg-white border border-slate-200 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-sm bg-white border border-slate-200 text-xs"
                     >
                       <div className="flex items-center gap-2.5">
                         <div className="w-6 h-6 rounded-full bg-[#f5f8ff] border border-blue-100 flex items-center justify-center text-[10px] font-black text-[#2874f0]">
@@ -4292,7 +4733,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        {seat.userId && seat.userId !== user.userId && (
+                        {seat.userId && seat.userId !== user.userId && seat.userId !== activeRoomHostId && (
                           <>
                             <button
                               onClick={() => handleHostMuteSeat(idx, !seat.isMuted)}
@@ -4313,14 +4754,46 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                           </>
                         )}
                         {!seat.userId && (
-                          <button
-                            onClick={() =>
-                              handleHostSeatAction(seat.isLocked ? 'unlock_seat' : 'lock_seat', idx)
-                            }
-                            className="px-2 py-1 rounded-sm text-[10px] font-bold bg-slate-100 border border-slate-300 text-slate-700 cursor-pointer"
-                          >
-                            {seat.isLocked ? 'अनलॉक करें' : 'लॉक करें'}
-                          </button>
+                          <>
+                            {!seat.isLocked &&
+                              realPlayers.some(
+                                (p) =>
+                                  p.userId !== activeRoomHostId &&
+                                  !seats.some((s) => s.userId === p.userId)
+                              ) && (
+                                <select
+                                  defaultValue=""
+                                  onChange={(e) => {
+                                    const uid = e.target.value;
+                                    e.target.value = '';
+                                    if (uid) handleInviteVisitorToSeat(uid, idx);
+                                  }}
+                                  className="px-2 py-1 rounded-sm text-[10px] font-bold bg-emerald-50 border border-emerald-200 text-emerald-800 cursor-pointer outline-none max-w-[130px]"
+                                  title="किसी सदस्य को इस सीट पर बैठाएं"
+                                >
+                                  <option value="">🎙️ सीट पर बुलाएं...</option>
+                                  {realPlayers
+                                    .filter(
+                                      (p) =>
+                                        p.userId !== activeRoomHostId &&
+                                        !seats.some((s) => s.userId === p.userId)
+                                    )
+                                    .map((p) => (
+                                      <option key={p.userId} value={p.userId}>
+                                        {p.fullName}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            <button
+                              onClick={() =>
+                                handleHostSeatAction(seat.isLocked ? 'unlock_seat' : 'lock_seat', idx)
+                              }
+                              className="px-2 py-1 rounded-sm text-[10px] font-bold bg-slate-100 border border-slate-300 text-slate-700 cursor-pointer"
+                            >
+                              {seat.isLocked ? 'अनलॉक करें' : 'लॉक करें'}
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -4328,7 +4801,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                 </div>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-slate-200 text-right">
+              <div className="pt-3 border-t border-slate-200 text-right">
                 <button
                   onClick={() => setShowHostSettingsModal(false)}
                   className="px-5 py-2 rounded-sm bg-slate-100 hover:bg-slate-200 border border-slate-200 text-xs font-bold text-[#212121] transition cursor-pointer"
@@ -4533,6 +5006,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
           onOpenBuyCoins={() => {
             setShowRoomStoreModal(false);
             setActiveTab('recharge_convert');
+          }}
+          onOpenRelationships={() => {
+            setShowRoomStoreModal(false);
+            setShowRelationshipsModal(true);
           }}
           onClose={() => setShowRoomStoreModal(false)}
         />

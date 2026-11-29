@@ -42,13 +42,35 @@ import {
   Briefcase,
   Copy,
   Check,
-  Link2
+  Link2,
+  FileSpreadsheet
 } from 'lucide-react';
 import type { PlatformSettings, ServiceItem, UserProfile, PayoutRequest, CoinRechargeRequest, HomeSliderPhoto, PlanUpgradeRequest, GiftCardRedemption, ContactMessage, NotificationItem, LiveTimeMeta, AdminSession, UserSession } from '../types/index.ts';
-import { api, getConfiguredApiBaseUrl, setConfiguredApiBaseUrl, testLiveApiConnection } from '../services/api.ts';
+import { api } from '../services/api.ts';
 import { DigitalIdCard } from '../components/DigitalIdCard.tsx';
 import { showToast } from '../services/toast.ts';
-import { auth, ADMIN_GOOGLE_EMAIL, signInWithGoogle, syncAdminDatasetToFirestore, syncUserToFirestore, fetchAllCloudUsersForAdmin, fetchAllCloudUpgradesForAdmin, fetchAllCloudQueuesForAdmin, onFirebaseAuthChange, subscribeToAdminLiveUsers, subscribeToAdminLiveUpgrades, subscribeToAdminCloudQueues, subscribeToPlatformConfig, type AdminCloudQueuesBundle } from '../services/firebase.ts';
+import {
+  ADMIN_OWNER_EMAIL,
+  fetchAllCloudQueuesForAdmin,
+  fetchAllCloudUpgradesForAdmin,
+  fetchAllCloudUsersForAdmin,
+  getAdminFirebaseUser,
+  getGoogleAccessToken,
+  googleSignInForAdmin,
+  isVerifiedOwnerAdmin,
+  subscribeToAdminLiveUpgrades,
+  subscribeToAdminLiveUsers,
+  subscribeToPlatformConfig,
+  updateUserStatusInFirestore,
+} from '../services/firebase.ts';
+import {
+  findOrCreateMasterSheet,
+  getMasterSheetUrl,
+  readMasterSheetRows,
+  syncUsersToMasterSheet,
+  updateUserStatusInSheet,
+  type SheetMemberRow,
+} from '../services/googleSheets.ts';
 import { CURATED_VIP_ROOM_NUMBERS, isVipFancyRoomNumber } from '../config/giftCatalog.ts';
 
 interface AdminViewProps {
@@ -64,10 +86,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onUpdateSettings,
   onLogoutAdmin,
 }) => {
-  const [activeTab, setActiveTab] = useState<'members' | 'players_builder' | 'services' | 'payouts' | 'coin_recharges' | 'give_coins' | 'messages' | 'gift_cards' | 'vip_rooms' | 'weekly_clock' | 'multi_device' | 'settings' | 'audits' | 'slider_photos'>('members');
+  const [activeTab, setActiveTab] = useState<'members' | 'google_sheets' | 'players_builder' | 'services' | 'payouts' | 'coin_recharges' | 'give_coins' | 'messages' | 'gift_cards' | 'vip_rooms' | 'weekly_clock' | 'multi_device' | 'settings' | 'audits' | 'slider_photos'>('members');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'active' | 'rejected'>('all');
   const [accountTypeFilter, setAccountTypeFilter] = useState<'all' | 'business' | 'gamer'>('all');
-  const [originFilter, setOriginFilter] = useState<'all' | 'playesp'>('all');
   
   const [stats, setStats] = useState<any>(null);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -129,6 +150,19 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [giftCardProcessingId, setGiftCardProcessingId] = useState<string | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
 
+  // Google Sheets & Firebase Owner Cloud Bridge State
+  const [googleConnected, setGoogleConnected] = useState<boolean>(() => isVerifiedOwnerAdmin());
+  const [googleEmail, setGoogleEmail] = useState<string>(() => getAdminFirebaseUser()?.email || '');
+  const [hasSheetsAccess, setHasSheetsAccess] = useState<boolean>(() => Boolean(getGoogleAccessToken()));
+  const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
+  const [sheetRows, setSheetRows] = useState<SheetMemberRow[]>([]);
+  const [sheetUrl, setSheetUrl] = useState<string | null>(() => getMasterSheetUrl());
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [sheetSyncing, setSheetSyncing] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [sheetSearch, setSheetSearch] = useState('');
+  const [sheetStatusFilter, setSheetStatusFilter] = useState<'all' | 'pending' | 'active' | 'rejected'>('all');
+
   // VIP Numeric Room ID Management State
   const [vipSearchQuery, setVipSearchQuery] = useState('');
   const [vipSelectedUserId, setVipSelectedUserId] = useState('');
@@ -185,17 +219,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   } | null>(null);
   const [savingPlayerEdit, setSavingPlayerEdit] = useState(false);
 
-  // Admin Total Control Center + Per-User Total Control System State
-  const [cloudConnectedEmail, setCloudConnectedEmail] = useState<string | null>(() => auth.currentUser?.email || null);
-  const [lastCloudSyncInfo, setLastCloudSyncInfo] = useState<{
-    imported: number;
-    updated?: number;
-    cloudTotal?: number;
-    total: number;
-    syncedAt: string;
-  } | null>(null);
-  const [realtimeStreamLive, setRealtimeStreamLive] = useState(false);
-  const [liveStreamUpdatedAt, setLiveStreamUpdatedAt] = useState<string | null>(null);
+  // Admin Total Control Center + Live Notification Refs
   const [livePendingAlerts, setLivePendingAlerts] = useState<
     Array<{
       userId: string;
@@ -216,11 +240,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const knownUsersSeededRef = useRef(false);
   const knownUpgradeIdsRef = useRef<Set<string>>(new Set());
   const knownUpgradesSeededRef = useRef(false);
-  const [domainAuthHelpHost, setDomainAuthHelpHost] = useState<string | null>(null);
-  const [copiedDomainHelp, setCopiedDomainHelp] = useState(false);
-  const [liveApiUrlInput, setLiveApiUrlInput] = useState<string>(() => getConfiguredApiBaseUrl());
-  const [liveApiTesting, setLiveApiTesting] = useState(false);
-  const [liveApiStatusMsg, setLiveApiStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [adminControlCenterOpen, setAdminControlCenterOpen] = useState(false);
   const [totalControlSearch, setTotalControlSearch] = useState('');
   const [totalControlUser, setTotalControlUser] = useState<{
@@ -449,8 +468,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const loadAdminData = async () => {
-    setLoading(true);
+  const loadAdminData = async (silent: boolean | React.MouseEvent = false) => {
+    const isSilent = silent === true;
+    if (!isSilent) setLoading(true);
     try {
       const data = await api.getAdminOverview(adminPassword);
       if (data.success) {
@@ -473,42 +493,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
         }
       }
 
-      // Load coin recharge requests (supports both Array return & { success, recharges } return)
-      let loadedRecharges: CoinRechargeRequest[] = data.coinRecharges || [];
       try {
         const rcData: any = await api.getCoinRecharges(adminPassword);
         const rcList = Array.isArray(rcData)
           ? rcData
           : (rcData?.recharges || rcData?.coinRecharges || []);
-        loadedRecharges = rcList;
         setCoinRecharges(rcList);
       } catch (err) {
         console.error('Failed to load coin recharges', err);
       }
 
-      // Load contact messages & coin alert messages
-      let loadedMessages: ContactMessage[] = data.contactMessages || [];
       try {
         const msgList = await api.getAdminContactMessages(adminPassword);
         if (Array.isArray(msgList)) {
-          loadedMessages = msgList;
           setContactMessages(msgList);
         }
       } catch (err) {
         console.error('Failed to load admin contact messages', err);
       }
 
-      // Load slider photos
-      let loadedSliders: HomeSliderPhoto[] = [];
       try {
         const sp = await api.getHomeSliderPhotos();
-        loadedSliders = sp;
         setSliderPhotos(sp);
       } catch (err) {
         console.error('Failed to load slider photos', err);
       }
 
-      // Load Plan Upgrade Requests (₹100+)
       let loadedUpgrades: PlanUpgradeRequest[] = [];
       try {
         const upgData = await api.getPlanUpgrades(adminPassword);
@@ -520,291 +530,173 @@ export const AdminView: React.FC<AdminViewProps> = ({
         console.error('Failed to load plan upgrades', err);
       }
 
-      // Load Gift Card Redemptions
-      let loadedGiftCards: GiftCardRedemption[] = [];
       try {
         const gcList = await api.getGiftCardRedemptions(undefined, adminPassword);
-        loadedGiftCards = gcList || [];
-        setGiftCardRedemptions(loadedGiftCards);
+        setGiftCardRedemptions(gcList || []);
       } catch (err) {
         console.error('Failed to load gift card redemptions', err);
       }
 
-      // Load Live 12 AM IST Clock & Weekly Rewards Stats
       loadAdminTimeStats();
 
-      // Auto-merge any cross-origin/localStorage backup registrations + Firebase Cloud Bridge (Users, Upgrades & Queues)
       let mergedUsersList: UserProfile[] = data.users || [];
       try {
         const localBackups = api.getLocalBackupUsers();
-        let cloudBridgeUsers: any[] = [];
-        let cloudBridgeUpgrades: any[] = [];
-        let cloudQueues: Awaited<ReturnType<typeof fetchAllCloudQueuesForAdmin>> = null;
-        const fbUser = auth.currentUser;
-        if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL) {
-          [cloudBridgeUsers, cloudBridgeUpgrades, cloudQueues] = await Promise.all([
-            fetchAllCloudUsersForAdmin(),
-            fetchAllCloudUpgradesForAdmin(),
-            fetchAllCloudQueuesForAdmin(),
-          ]);
-        }
-        const combinedIncoming = [...localBackups, ...cloudBridgeUsers];
-        const hasCloudQueues = Boolean(
-          cloudQueues &&
-            (cloudQueues.payouts.length > 0 ||
-              cloudQueues.coinRecharges.length > 0 ||
-              cloudQueues.giftCards.length > 0 ||
-              cloudQueues.complaints.length > 0 ||
-              cloudQueues.contactMessages.length > 0 ||
-              cloudQueues.referrals.length > 0 ||
-              cloudQueues.platformConfig?.settings ||
-              (cloudQueues.platformConfig?.services || []).length > 0 ||
-              (cloudQueues.platformConfig?.homeSliderPhotos || []).length > 0)
-        );
-        if (combinedIncoming.length > 0 || cloudBridgeUpgrades.length > 0 || hasCloudQueues) {
-          const importRes = await api.importCloudUsersToAdmin(
-            adminPassword,
-            combinedIncoming,
-            cloudBridgeUpgrades,
-            cloudQueues
-              ? {
-                  payouts: cloudQueues.payouts,
-                  coinRecharges: cloudQueues.coinRecharges,
-                  giftCardRedemptions: cloudQueues.giftCards,
-                  complaints: cloudQueues.complaints,
-                  contactMessages: cloudQueues.contactMessages,
-                  referrals: cloudQueues.referrals,
-                  settings: cloudQueues.platformConfig?.settings,
-                  services: cloudQueues.platformConfig?.services,
-                  homeSliderPhotos: cloudQueues.platformConfig?.homeSliderPhotos,
-                }
-              : undefined
-          );
+        const cloudUsers = isVerifiedOwnerAdmin()
+          ? await fetchAllCloudUsersForAdmin(true).catch(() => [])
+          : [];
+        const combinedBridge = [...cloudUsers, ...localBackups];
+        if (combinedBridge.length > 0) {
+          const importRes = await api.importCloudUsersToAdmin(adminPassword, combinedBridge);
           if (importRes?.success && Array.isArray(importRes.users)) {
             mergedUsersList = importRes.users;
             setUsers(importRes.users);
-            setLastCloudSyncInfo({
-              imported: (importRes.importedCount || 0) + (importRes.updatedCount || 0),
-              total: importRes.totalUsers || importRes.users.length,
-              syncedAt: new Date().toLocaleTimeString('en-IN'),
-            });
-            const [refreshedOverview, refreshedUpgrades, refreshedRc, refreshedMsgs, refreshedGc, refreshedSliders] = await Promise.all([
-              api.getAdminOverview(adminPassword),
-              api.getPlanUpgrades(adminPassword),
-              api.getCoinRecharges(adminPassword).catch(() => []),
-              api.getAdminContactMessages(adminPassword).catch(() => []),
-              api.getGiftCardRedemptions(undefined, adminPassword).catch(() => []),
-              api.getHomeSliderPhotos().catch(() => []),
-            ]);
-            if (refreshedOverview?.success) {
-              if (refreshedOverview.stats) setStats(refreshedOverview.stats);
-              if (Array.isArray(refreshedOverview.payouts)) setPayouts(refreshedOverview.payouts);
-              if (Array.isArray(refreshedOverview.services)) setServices(refreshedOverview.services);
-              if (refreshedOverview.settings) {
-                setSettingsForm(refreshedOverview.settings);
-                onUpdateSettings(refreshedOverview.settings);
-              }
-            }
-            if (refreshedUpgrades?.success) {
-              loadedUpgrades = refreshedUpgrades.upgrades || [];
-              setPlanUpgrades(loadedUpgrades);
-            }
-            const rcArr = Array.isArray(refreshedRc) ? refreshedRc : (refreshedRc as any)?.coinRecharges || [];
-            if (rcArr.length > 0) {
-              loadedRecharges = rcArr;
-              setCoinRecharges(rcArr);
-            }
-            if (Array.isArray(refreshedMsgs) && refreshedMsgs.length > 0) {
-              loadedMessages = refreshedMsgs;
-              setContactMessages(refreshedMsgs);
-            }
-            if (Array.isArray(refreshedGc) && refreshedGc.length > 0) {
-              loadedGiftCards = refreshedGc;
-              setGiftCardRedemptions(refreshedGc);
-            }
-            if (Array.isArray(refreshedSliders) && refreshedSliders.length > 0) {
-              loadedSliders = refreshedSliders;
-              setSliderPhotos(refreshedSliders);
-            }
           }
         }
-        // Keep Firestore updated with complete server dataset if Admin Google Auth is active
-        if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL && mergedUsersList.length > 0) {
-          const loadedComplaints = await api.getAdminComplaints(adminPassword).catch(() => []);
-          syncAdminDatasetToFirestore({
-            users: mergedUsersList,
-            payouts: data.payouts || [],
-            coinRecharges: loadedRecharges,
-            giftCards: loadedGiftCards,
-            complaints: loadedComplaints,
-            contactMessages: loadedMessages,
-            planUpgrades: loadedUpgrades,
-            settings: data.settings || settingsForm,
-            services: data.services || services,
-            homeSliderPhotos: loadedSliders,
-          }).catch(() => {});
+        if (isVerifiedOwnerAdmin()) {
+          const [cloudUpgrades, cloudQueues] = await Promise.all([
+            fetchAllCloudUpgradesForAdmin(true).catch(() => []),
+            fetchAllCloudQueuesForAdmin(true).catch(() => null),
+          ]);
+          if (Array.isArray(cloudUpgrades) && cloudUpgrades.length > 0) {
+            setPlanUpgrades(prev => {
+              const map = new Map(prev.map(x => [x.id, x]));
+              cloudUpgrades.forEach(x => {
+                if (x?.id && !map.has(x.id)) map.set(x.id, x);
+              });
+              return Array.from(map.values());
+            });
+          }
+          if (cloudQueues?.payouts?.length) {
+            setPayouts(prev => {
+              const map = new Map(prev.map(x => [x.id, x]));
+              cloudQueues.payouts.forEach((x: any) => {
+                if (x?.id && !map.has(x.id)) map.set(x.id, x);
+              });
+              return Array.from(map.values());
+            });
+          }
+          if (cloudQueues?.coinRecharges?.length) {
+            setCoinRecharges(prev => {
+              const map = new Map(prev.map(x => [x.id, x]));
+              cloudQueues.coinRecharges.forEach((x: any) => {
+                if (x?.id && !map.has(x.id)) map.set(x.id, x);
+              });
+              return Array.from(map.values());
+            });
+          }
         }
       } catch (bridgeErr) {
-        console.warn('Cloud bridge auto-pull note:', bridgeErr);
+        console.warn('Cloud & local backup merge note:', bridgeErr);
       }
+
+      const nowLabel = new Date().toLocaleTimeString('en-IN');
+      const pendingBusinessList = mergedUsersList.filter(
+        u => u.accountType !== 'gamer' && u.status === 'pending'
+      );
+
+      const notifiedPendingIds = new Set<string>();
       if (!livePendingSeededRef.current) {
-        mergedUsersList
-          .filter(u => u.accountType !== 'gamer' && u.status === 'pending')
-          .forEach(u => knownPendingBizIdsRef.current.add(u.userId));
+        pendingBusinessList.forEach(u => knownPendingBizIdsRef.current.add(u.userId));
         livePendingSeededRef.current = true;
+      } else {
+        const freshAlerts: typeof livePendingAlerts = [];
+        for (const u of pendingBusinessList) {
+          if (!u?.userId || knownPendingBizIdsRef.current.has(u.userId)) continue;
+          knownPendingBizIdsRef.current.add(u.userId);
+          knownUserIdsRef.current.add(u.userId.toLowerCase());
+          notifiedPendingIds.add(u.userId.toLowerCase());
+          freshAlerts.push({
+            userId: u.userId,
+            fullName: u.fullName || 'New Business Member',
+            phone: u.phone,
+            chosenServiceCode: u.chosenServiceCode || 'PLAN',
+            chosenServiceName: u.chosenServiceName,
+            joiningFee: Number(u.joiningFee || 0),
+            paymentUtr: u.paymentUtr,
+            paymentScreenshot: u.paymentScreenshot,
+            registeredFromHost: u.registeredFromHost,
+            detectedAt: nowLabel,
+          });
+        }
+        if (freshAlerts.length > 0) {
+          setLivePendingAlerts(prev => {
+            const incomingIds = new Set(freshAlerts.map(a => a.userId));
+            return [...freshAlerts, ...prev.filter(a => !incomingIds.has(a.userId))].slice(0, 15);
+          });
+          freshAlerts.forEach(alertItem => {
+            showToast(
+              `🔔 नया Business Plan रजिस्ट्रेशन (Pending): ${alertItem.fullName} · ${alertItem.chosenServiceCode} ₹${alertItem.joiningFee} · UTR: ${alertItem.paymentUtr || '—'}`,
+              'warning',
+              'New Pending Business User',
+              7000
+            );
+          });
+        }
       }
+
       if (!knownUsersSeededRef.current) {
         mergedUsersList.forEach(u => {
           if (u?.userId) knownUserIdsRef.current.add(u.userId.toLowerCase());
         });
         knownUsersSeededRef.current = true;
+      } else {
+        for (const u of mergedUsersList) {
+          if (!u?.userId) continue;
+          const uidLower = u.userId.toLowerCase();
+          if (knownUserIdsRef.current.has(uidLower) || notifiedPendingIds.has(uidLower)) continue;
+          knownUserIdsRef.current.add(uidLower);
+          if (u.accountType === 'gamer') {
+            showToast(
+              `🎮 नया Free Gaming रजिस्ट्रेशन: ${u.fullName} (${u.userId})`,
+              'success',
+              'New User Registered',
+              7000
+            );
+          } else {
+            showToast(
+              `🆕 नया सदस्य रजिस्ट्रेशन: ${u.fullName} (${u.userId}) · ${u.chosenServiceCode || 'ESP'} · ₹${u.joiningFee || 0}`,
+              'info',
+              'New User Registered',
+              7000
+            );
+          }
+        }
       }
+
       if (!knownUpgradesSeededRef.current) {
         loadedUpgrades.forEach(upg => {
           if (upg?.id) knownUpgradeIdsRef.current.add(String(upg.id).toLowerCase());
         });
         knownUpgradesSeededRef.current = true;
+      } else {
+        for (const upg of loadedUpgrades) {
+          if (!upg?.id || upg.status !== 'pending') continue;
+          const upgKey = String(upg.id).toLowerCase();
+          if (knownUpgradeIdsRef.current.has(upgKey)) continue;
+          knownUpgradeIdsRef.current.add(upgKey);
+          showToast(
+            `🚀 नया Plan Upgrade अनुरोध: ${upg.userName || upg.userId} (${upg.fromServiceCode || 'PLAN'} ➔ ${upg.targetServiceCode} · ₹${upg.upgradeFee || 0}) · UTR: ${upg.paymentUtr || '—'}`,
+            'warning',
+            'New Plan Upgrade Request',
+            7000
+          );
+        }
       }
     } catch {
       showToast('एडमिन सुरक्षा सत्यापन विफल रहा।', 'error');
       onLogoutAdmin();
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
-  const handleAdminCloudSync = async () => {
+  const handleRefreshAdminData = async () => {
     if (cloudSyncing) return;
     setCloudSyncing(true);
     try {
-      let fbUser = auth.currentUser;
-      if (!fbUser || fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-        fbUser = await signInWithGoogle();
-      }
-      setDomainAuthHelpHost(null);
-      setCloudConnectedEmail(fbUser.email || null);
-      if (fbUser.email?.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
-        showToast(`कृपया एडमिन ईमेल (${ADMIN_GOOGLE_EMAIL}) से Google साइन-इन करें।`, 'error');
-        return;
-      }
-
-      // Step 1: Force a fresh live re-fetch from Firestore server (bypassing cache) + local backups
-      const [cloudUsers, cloudUpgrades, cloudQueues, localBackups, localComplaints] = await Promise.all([
-        fetchAllCloudUsersForAdmin(true),
-        fetchAllCloudUpgradesForAdmin(true),
-        fetchAllCloudQueuesForAdmin(true),
-        Promise.resolve(api.getLocalBackupUsers()),
-        api.getAdminComplaints(adminPassword).catch(() => []),
-      ]);
-      const combinedIncoming = [...localBackups, ...cloudUsers];
-
-      let finalUsers = users;
-      let importedCount = 0;
-      let updatedCount = 0;
-      const hasCloudQueues = Boolean(
-        cloudQueues &&
-          (cloudQueues.payouts.length > 0 ||
-            cloudQueues.coinRecharges.length > 0 ||
-            cloudQueues.giftCards.length > 0 ||
-            cloudQueues.complaints.length > 0 ||
-            cloudQueues.contactMessages.length > 0 ||
-            cloudQueues.referrals.length > 0 ||
-            cloudQueues.platformConfig?.settings ||
-            (cloudQueues.platformConfig?.services || []).length > 0 ||
-            (cloudQueues.platformConfig?.homeSliderPhotos || []).length > 0)
-      );
-      if (combinedIncoming.length > 0 || cloudUpgrades.length > 0 || hasCloudQueues) {
-        const importRes = await api.importCloudUsersToAdmin(
-          adminPassword,
-          combinedIncoming,
-          cloudUpgrades,
-          cloudQueues
-            ? {
-                payouts: cloudQueues.payouts,
-                coinRecharges: cloudQueues.coinRecharges,
-                giftCardRedemptions: cloudQueues.giftCards,
-                complaints: cloudQueues.complaints,
-                contactMessages: cloudQueues.contactMessages,
-                referrals: cloudQueues.referrals,
-                settings: cloudQueues.platformConfig?.settings,
-                services: cloudQueues.platformConfig?.services,
-                homeSliderPhotos: cloudQueues.platformConfig?.homeSliderPhotos,
-              }
-            : undefined
-        );
-        if (importRes?.success && Array.isArray(importRes.users)) {
-          finalUsers = importRes.users;
-          importedCount = importRes.importedCount || 0;
-          updatedCount = importRes.updatedCount || 0;
-          setUsers(importRes.users);
-        }
-      }
-
-      // Step 2: Push full merged dataset back to Firestore so every origin stays 100% aligned
-      const [latestOverview, latestRc, latestMsgs, latestGc, latestUpg, latestCmp, latestSliders] = await Promise.all([
-        api.getAdminOverview(adminPassword).catch(() => null),
-        api.getCoinRecharges(adminPassword).catch(() => coinRecharges),
-        api.getAdminContactMessages(adminPassword).catch(() => contactMessages),
-        api.getGiftCardRedemptions(undefined, adminPassword).catch(() => giftCardRedemptions),
-        api.getPlanUpgrades(adminPassword).catch(() => ({ success: false, upgrades: planUpgrades })),
-        api.getAdminComplaints(adminPassword).catch(() => localComplaints),
-        api.getHomeSliderPhotos().catch(() => sliderPhotos),
-      ]);
-
-      const res = await syncAdminDatasetToFirestore({
-        users: finalUsers,
-        payouts: latestOverview?.payouts || payouts,
-        coinRecharges: Array.isArray(latestRc) ? latestRc : coinRecharges,
-        giftCards: Array.isArray(latestGc) ? latestGc : giftCardRedemptions,
-        complaints: Array.isArray(latestCmp) ? latestCmp : localComplaints,
-        contactMessages: Array.isArray(latestMsgs) ? latestMsgs : contactMessages,
-        planUpgrades: latestUpg?.upgrades || planUpgrades,
-        settings: latestOverview?.settings || settingsForm,
-        services: latestOverview?.services || services,
-        homeSliderPhotos: Array.isArray(latestSliders) ? latestSliders : sliderPhotos,
-      });
-
-      const syncedTime = new Date().toLocaleTimeString('en-IN');
-      setLastCloudSyncInfo({
-        imported: importedCount,
-        updated: updatedCount,
-        cloudTotal: cloudUsers.length,
-        total: finalUsers.length,
-        syncedAt: syncedTime,
-      });
-
-      await loadAdminData();
-      if (importedCount > 0) {
-        showToast(
-          `✅ Sync Now पूर्ण! ${importedCount} नया रजिस्ट्रेशन Firestore से जुड़ा (${updatedCount} अपडेट) • कुल ${res.syncedUsers} Members!`,
-          'success'
-        );
-      } else if (updatedCount > 0) {
-        showToast(
-          `✅ Sync Now पूर्ण! ${updatedCount} यूज़र रिकॉर्ड Firestore से अपडेट हुए • कुल ${res.syncedUsers} Members!`,
-          'success'
-        );
-      } else {
-        showToast(
-          `✅ Firestore Verified (${syncedTime}): सभी ${res.syncedUsers} Members, Payouts, Recharges, Settings व Plans पूर्णतः सिंक हैं।`,
-          'success'
-        );
-      }
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      const rawMsg = String(err?.message || '');
-      const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      if (code === 'auth/unauthorized-domain' || rawMsg.includes('unauthorized-domain')) {
-        setDomainAuthHelpHost(host || 'playesp.github.io');
-        showToast(
-          `⚠️ डोमेन "${host}" Firebase Authentication Authorized Domains में नहीं है। नीचे दिए बॉक्स से Copy Domain करके Firebase Console में जोड़ें।`,
-          'error',
-          'Domain Authorization Required',
-          8000
-        );
-      } else {
-        showToast(rawMsg || 'Firestore Sync Now विफल रहा', 'error');
-      }
+      await loadAdminData(true);
+      showToast('✅ एडमिन डेटा सफलतापूर्वक रीफ्रेश हो गया!', 'success');
     } finally {
       setCloudSyncing(false);
     }
@@ -941,196 +833,90 @@ export const AdminView: React.FC<AdminViewProps> = ({
     });
   };
 
+  const loadGoogleSheetData = async (silent = false) => {
+    if (!getGoogleAccessToken()) {
+      setHasSheetsAccess(false);
+      return;
+    }
+    setHasSheetsAccess(true);
+    if (!silent) setSheetLoading(true);
+    setSheetError(null);
+    try {
+      const res = await readMasterSheetRows();
+      setSheetRows(res.rows);
+      setSheetUrl(res.spreadsheetUrl);
+    } catch (err: any) {
+      setSheetError(err?.message || 'Google Sheet लोड नहीं हो सकी। कृपया Google खाता री-कनेक्ट करें।');
+    } finally {
+      if (!silent) setSheetLoading(false);
+    }
+  };
+
+  const handleConnectGoogleAdmin = async () => {
+    setGoogleAuthBusy(true);
+    setSheetError(null);
+    try {
+      const res = await googleSignInForAdmin();
+      setGoogleConnected(res.isOwnerAdmin);
+      setGoogleEmail(res.user.email || '');
+      setHasSheetsAccess(Boolean(res.accessToken));
+      showToast(res.message, res.isOwnerAdmin ? 'success' : 'warning');
+      if (res.isOwnerAdmin) {
+        await loadAdminData(true);
+      }
+      if (res.accessToken) {
+        await findOrCreateMasterSheet();
+        await loadGoogleSheetData();
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Google Sign-In पूरा नहीं हो सका।';
+      setSheetError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setGoogleAuthBusy(false);
+    }
+  };
+
+  const handleConfirmSyncUsersToSheet = () => {
+    if (!getGoogleAccessToken()) {
+      showToast('कृपया पहले "Connect Google & Auto-Create Sheet" बटन दबाएं!', 'warning');
+      return;
+    }
+    openActionModal({
+      title: 'Google Sheet में सभी मेंबर्स सिंक करें',
+      description: `क्या आप पुष्टि करते हैं कि आप ESP Platform के सभी ${users.length} रजिस्टर्ड मेंबर्स (New, Old, Approved, Pending व Rejected) का डेटा "ESP Members Master Sheet" में लिखना व अपडेट करना चाहते हैं?`,
+      confirmLabel: 'हाँ, Google Sheet सिंक करें',
+      variant: 'approve',
+      onConfirm: async () => {
+        setSheetSyncing(true);
+        setSheetError(null);
+        try {
+          const synced = await syncUsersToMasterSheet(users);
+          setSheetRows(synced.rows);
+          setSheetUrl(synced.spreadsheetUrl);
+          showToast(`✅ ${synced.totalSynced} मेंबर्स का डेटा Google Sheet में सेव हो गया!`, 'success');
+        } catch (err: any) {
+          const msg = err?.message || 'Google Sheet सिंक विफल रहा';
+          setSheetError(msg);
+          showToast(msg, 'error');
+        } finally {
+          setSheetSyncing(false);
+        }
+      },
+    });
+  };
+
   useEffect(() => {
     let cancelled = false;
-    let unsubLiveUsers: (() => void) | null = null;
-    let unsubLiveUpgrades: (() => void) | null = null;
-    let unsubCloudQueues: (() => void) | null = null;
     let unsubPlatformCfg: (() => void) | null = null;
-    let latestCloudUsers: any[] = [];
-    let latestCloudUpgrades: any[] = [];
+    let unsubCloudUsers: (() => void) | null = null;
+    let unsubCloudUpgrades: (() => void) | null = null;
 
     loadAdminData();
 
-    const syncSnapshotPayload = async (
-      cloudUsers: any[],
-      cloudUpgrades: any[],
-      meta?: { isInitial: boolean; newlyPendingBusiness: any[]; newlyRegisteredUsers?: any[] },
-      upgradeMeta?: { isInitial: boolean; newlySubmittedUpgrades: any[] }
-    ) => {
-      if (cancelled) return;
-      if (cloudUsers.length === 0 && cloudUpgrades.length === 0) return;
-      try {
-        const res = await api.importCloudUsersToAdmin(adminPassword, cloudUsers, cloudUpgrades);
-        if (cancelled || !res?.success || !Array.isArray(res.users)) return;
-
-        const nowLabel = new Date().toLocaleTimeString('en-IN');
-        setUsers(res.users);
-        setLiveStreamUpdatedAt(nowLabel);
-        setLastCloudSyncInfo({
-          imported: res.importedCount || 0,
-          updated: res.updatedCount || 0,
-          cloudTotal: cloudUsers.length,
-          total: res.totalUsers || res.users.length,
-          syncedAt: nowLabel,
-        });
-
-        const [ov, upg] = await Promise.all([
-          api.getAdminOverview(adminPassword),
-          api.getPlanUpgrades(adminPassword),
-        ]);
-        const latestUpgradesList: PlanUpgradeRequest[] = upg?.success ? (upg.upgrades || []) : [];
-        if (!cancelled) {
-          if (ov?.success && ov.stats) setStats(ov.stats);
-          if (upg?.success) setPlanUpgrades(latestUpgradesList);
-        }
-
-        const pendingBusinessList = res.users.filter(
-          (u: UserProfile) => u.accountType !== 'gamer' && u.status === 'pending'
-        );
-
-        const notifiedPendingIds = new Set<string>();
-
-        if (meta?.isInitial && !livePendingSeededRef.current) {
-          pendingBusinessList.forEach((u: UserProfile) => knownPendingBizIdsRef.current.add(u.userId));
-          livePendingSeededRef.current = true;
-        } else if (meta && !meta.isInitial) {
-          const candidates =
-            meta.newlyPendingBusiness.length > 0 ? meta.newlyPendingBusiness : pendingBusinessList;
-          const freshAlerts: typeof livePendingAlerts = [];
-          for (const raw of candidates) {
-            if (!raw || !raw.userId || raw.accountType === 'gamer' || raw.status !== 'pending') continue;
-            if (knownPendingBizIdsRef.current.has(raw.userId)) continue;
-            knownPendingBizIdsRef.current.add(raw.userId);
-            knownUserIdsRef.current.add(raw.userId.toLowerCase());
-            notifiedPendingIds.add(raw.userId.toLowerCase());
-            const enriched = res.users.find((u: UserProfile) => u.userId === raw.userId) || raw;
-            freshAlerts.push({
-              userId: enriched.userId,
-              fullName: enriched.fullName || 'New Business Member',
-              phone: enriched.phone,
-              chosenServiceCode: enriched.chosenServiceCode || 'PLAN',
-              chosenServiceName: enriched.chosenServiceName,
-              joiningFee: Number(enriched.joiningFee || 0),
-              paymentUtr: enriched.paymentUtr,
-              paymentScreenshot: enriched.paymentScreenshot,
-              registeredFromHost: enriched.registeredFromHost,
-              detectedAt: nowLabel,
-            });
-          }
-          if (freshAlerts.length > 0 && !cancelled) {
-            setLivePendingAlerts(prev => {
-              const incomingIds = new Set(freshAlerts.map(a => a.userId));
-              return [...freshAlerts, ...prev.filter(a => !incomingIds.has(a.userId))].slice(0, 15);
-            });
-            freshAlerts.forEach(alertItem => {
-              showToast(
-                `🔔 नया Business Plan रजिस्ट्रेशन (Pending): ${alertItem.fullName} · ${alertItem.chosenServiceCode} ₹${alertItem.joiningFee} · UTR: ${alertItem.paymentUtr || '—'}`,
-                'warning',
-                'New Pending Business User',
-                7000
-              );
-            });
-          }
-        }
-
-        // Notify Admin on ALL new user registrations (including Free Gaming users & active syncs)
-        if (meta?.isInitial && !knownUsersSeededRef.current) {
-          res.users.forEach((u: UserProfile) => {
-            if (u?.userId) knownUserIdsRef.current.add(u.userId.toLowerCase());
-          });
-          knownUsersSeededRef.current = true;
-        } else if (meta && !meta.isInitial && Array.isArray(meta.newlyRegisteredUsers)) {
-          for (const raw of meta.newlyRegisteredUsers) {
-            if (!raw?.userId) continue;
-            const uidLower = String(raw.userId).toLowerCase();
-            if (knownUserIdsRef.current.has(uidLower) || notifiedPendingIds.has(uidLower)) continue;
-            knownUserIdsRef.current.add(uidLower);
-            const enriched = res.users.find((u: UserProfile) => u.userId.toLowerCase() === uidLower) || raw;
-            if (enriched.accountType === 'gamer') {
-              showToast(
-                `🎮 नया Free Gaming रजिस्ट्रेशन: ${enriched.fullName} (${enriched.userId}) · ${enriched.registeredFromHost || 'Live Web'}`,
-                'success',
-                'New User Registered',
-                7000
-              );
-            } else {
-              showToast(
-                `🆕 नया सदस्य रजिस्ट्रेशन: ${enriched.fullName} (${enriched.userId}) · ${enriched.chosenServiceCode || 'ESP'} · ₹${enriched.joiningFee || 0}`,
-                'info',
-                'New User Registered',
-                7000
-              );
-            }
-          }
-        }
-
-        // Notify Admin on real-time Plan Upgrade Requests (cloud_plan_upgrades)
-        if (upgradeMeta?.isInitial && !knownUpgradesSeededRef.current) {
-          cloudUpgrades.forEach(upgItem => {
-            if (upgItem?.id) knownUpgradeIdsRef.current.add(String(upgItem.id).toLowerCase());
-          });
-          latestUpgradesList.forEach(upgItem => {
-            if (upgItem?.id) knownUpgradeIdsRef.current.add(String(upgItem.id).toLowerCase());
-          });
-          knownUpgradesSeededRef.current = true;
-        } else if (upgradeMeta && !upgradeMeta.isInitial) {
-          const upgradeCandidates =
-            upgradeMeta.newlySubmittedUpgrades.length > 0
-              ? upgradeMeta.newlySubmittedUpgrades
-              : cloudUpgrades.filter((u: any) => u?.status === 'pending');
-          for (const upgItem of upgradeCandidates) {
-            if (!upgItem?.id || upgItem.status !== 'pending') continue;
-            const upgKey = String(upgItem.id).toLowerCase();
-            if (knownUpgradeIdsRef.current.has(upgKey)) continue;
-            knownUpgradeIdsRef.current.add(upgKey);
-            showToast(
-              `🚀 नया Plan Upgrade अनुरोध: ${upgItem.userName || upgItem.userId} (${upgItem.fromServiceCode || 'PLAN'} ➔ ${upgItem.targetServiceCode} · ₹${upgItem.upgradeFee || 0}) · UTR: ${upgItem.paymentUtr || '—'}`,
-              'warning',
-              'New Plan Upgrade Request',
-              7000
-            );
-          }
-        }
-      } catch {
-        // silent snapshot merge retry
-      }
-    };
-
-    const syncQueuesPayload = async (partial: Partial<AdminCloudQueuesBundle>) => {
-      if (cancelled) return;
-      try {
-        await api.importCloudUsersToAdmin(adminPassword, [], [], {
-          payouts: partial.payouts,
-          coinRecharges: partial.coinRecharges,
-          giftCardRedemptions: partial.giftCards,
-          complaints: partial.complaints,
-          contactMessages: partial.contactMessages,
-          referrals: partial.referrals,
-        });
-        if (cancelled) return;
-        if (partial.payouts) {
-          const ov = await api.getAdminOverview(adminPassword).catch(() => null);
-          if (!cancelled && ov?.success && Array.isArray(ov.payouts)) setPayouts(ov.payouts);
-        }
-        if (partial.coinRecharges) {
-          const rc = await api.getCoinRecharges(adminPassword).catch(() => null);
-          const arr = Array.isArray(rc) ? rc : (rc as any)?.coinRecharges;
-          if (!cancelled && Array.isArray(arr)) setCoinRecharges(arr);
-        }
-        if (partial.giftCards) {
-          const gc = await api.getGiftCardRedemptions(undefined, adminPassword).catch(() => null);
-          if (!cancelled && Array.isArray(gc)) setGiftCardRedemptions(gc);
-        }
-        if (partial.contactMessages) {
-          const msgs = await api.getAdminContactMessages(adminPassword).catch(() => null);
-          if (!cancelled && Array.isArray(msgs)) setContactMessages(msgs);
-        }
-        setLiveStreamUpdatedAt(new Date().toLocaleTimeString('en-IN'));
-      } catch {
-        // silent queue refresh retry
-      }
-    };
+    if (getGoogleAccessToken()) {
+      void loadGoogleSheetData(true);
+    }
 
     unsubPlatformCfg = subscribeToPlatformConfig(
       cfg => {
@@ -1145,72 +931,63 @@ export const AdminView: React.FC<AdminViewProps> = ({
         if (Array.isArray(cfg.homeSliderPhotos) && cfg.homeSliderPhotos.length > 0) {
           setSliderPhotos(cfg.homeSliderPhotos);
         }
-        void api.importCloudUsersToAdmin(adminPassword, [], [], {
-          settings: cfg.settings,
-          services: cfg.services,
-          homeSliderPhotos: cfg.homeSliderPhotos,
-        }).catch(() => {});
       },
       () => {}
     );
 
-    const unsubscribeAuth = onFirebaseAuthChange(fbUser => {
-      if (unsubLiveUsers) {
-        unsubLiveUsers();
-        unsubLiveUsers = null;
-      }
-      if (unsubLiveUpgrades) {
-        unsubLiveUpgrades();
-        unsubLiveUpgrades = null;
-      }
-      if (unsubCloudQueues) {
-        unsubCloudQueues();
-        unsubCloudQueues = null;
-      }
+    if (isVerifiedOwnerAdmin()) {
+      unsubCloudUsers = subscribeToAdminLiveUsers({
+        onUsersUpdate: async (cloudUsers, meta) => {
+          if (cancelled || !Array.isArray(cloudUsers) || cloudUsers.length === 0) return;
+          try {
+            const importRes = await api.importCloudUsersToAdmin(adminPassword, cloudUsers);
+            if (!cancelled && importRes?.success && Array.isArray(importRes.users)) {
+              setUsers(importRes.users);
+            }
+          } catch {}
+          if (!meta.isInitial && meta.newlyPendingBusiness.length > 0) {
+            meta.newlyPendingBusiness.forEach(u => {
+              showToast(
+                `☁️ लाइव क्लाउड रजिस्ट्रेशन: ${u.fullName} (${u.userId}) · ${u.chosenServiceCode || 'ESP'}`,
+                'warning',
+                'New Cloud Registration',
+                7000
+              );
+            });
+          }
+        },
+        onError: () => {},
+      });
 
-      setCloudConnectedEmail(fbUser?.email || null);
-      if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL) {
-        setRealtimeStreamLive(true);
-        unsubLiveUsers = subscribeToAdminLiveUsers({
-          onUsersUpdate: (cloudUsers, meta) => {
-            latestCloudUsers = cloudUsers;
-            void syncSnapshotPayload(cloudUsers, latestCloudUpgrades, meta);
-          },
-          onError: () => {
-            if (!cancelled) setRealtimeStreamLive(false);
-          },
-        });
-        unsubLiveUpgrades = subscribeToAdminLiveUpgrades({
-          onUpgradesUpdate: (upgrades, upgradeMeta) => {
-            latestCloudUpgrades = upgrades;
-            void syncSnapshotPayload(latestCloudUsers, upgrades, undefined, upgradeMeta);
-          },
-          onError: () => {
-            if (!cancelled) setRealtimeStreamLive(false);
-          },
-        });
-        unsubCloudQueues = subscribeToAdminCloudQueues({
-          onQueuesUpdate: partial => {
-            void syncQueuesPayload(partial);
-          },
-          onError: () => {
-            if (!cancelled) setRealtimeStreamLive(false);
-          },
-        });
-      } else {
-        setRealtimeStreamLive(false);
+      unsubCloudUpgrades = subscribeToAdminLiveUpgrades({
+        onUpgradesUpdate: (cloudUpgrades) => {
+          if (cancelled || !Array.isArray(cloudUpgrades) || cloudUpgrades.length === 0) return;
+          setPlanUpgrades(prev => {
+            const map = new Map(prev.map(x => [x.id, x]));
+            cloudUpgrades.forEach((x: any) => {
+              if (x?.id && !map.has(x.id)) map.set(x.id, x);
+            });
+            return Array.from(map.values());
+          });
+        },
+        onError: () => {},
+      });
+    }
+
+    const pollTimer = window.setInterval(() => {
+      if (!cancelled) {
+        void loadAdminData(true);
       }
-    });
+    }, 12000);
 
     return () => {
       cancelled = true;
-      unsubscribeAuth();
-      if (unsubLiveUsers) unsubLiveUsers();
-      if (unsubLiveUpgrades) unsubLiveUpgrades();
-      if (unsubCloudQueues) unsubCloudQueues();
+      window.clearInterval(pollTimer);
       if (unsubPlatformCfg) unsubPlatformCfg();
+      if (unsubCloudUsers) unsubCloudUsers();
+      if (unsubCloudUpgrades) unsubCloudUpgrades();
     };
-  }, []);
+  }, [googleConnected]);
 
   useEffect(() => {
     if (activeTab !== 'vip_rooms') return;
@@ -1419,12 +1196,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         clanName: editingPlayerModal.clanName.trim(),
       });
       if (res?.success) {
-        showToast(
-          isCloudAdminConnected
-            ? '✅ प्लेयर डिटेल्स व पासवर्ड Cloud व Local में सुरक्षित सेव हो गए!'
-            : '✅ प्लेयर डिटेल्स सेव हुए (सभी डिवाइस पर सिंक हेतु Sync Now दबाएं)',
-          'success'
-        );
+        showToast('✅ प्लेयर डिटेल्स व पासवर्ड सुरक्षित सेव हो गए!', 'success');
         setEditingPlayerModal(null);
         await loadAdminData();
       } else {
@@ -1491,9 +1263,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       });
       if (res?.success) {
         showToast(
-          isCloudAdminConnected
-            ? `☁️ ${totalControlUser.fullName} का Total Control डेटा Cloud व Local में सुरक्षित सेव हो गया!`
-            : res.message || `⚙️ ${totalControlUser.fullName} का Total Control डेटा लोकल में सेव हो गया!`,
+          res.message || `✅ ${totalControlUser.fullName} का Total Control डेटा सुरक्षित सेव हो गया!`,
           'success'
         );
         if (res.user) {
@@ -1554,28 +1324,73 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const handleToggleUserStatus = async (userId: string, newStatus: 'active' | 'rejected') => {
+  const executeUserStatusUpdate = async (
+    userId: string,
+    newStatus: 'active' | 'rejected',
+    rejectionReason = ''
+  ) => {
     try {
-      const res = await api.updateUserStatus(userId, newStatus, adminPassword);
+      const res = await api.updateUserStatus(userId, newStatus, adminPassword, rejectionReason);
       if (res.success) {
-        setUsers(prev => prev.map(u => (u.userId === userId ? { ...u, status: newStatus, ...(res.user || {}) } : u)));
+        const updatedUser = res.user
+          ? {
+              ...res.user,
+              status: newStatus,
+              ...(newStatus === 'rejected' ? { rejectionReason, rejectedAt: res.user.rejectedAt || new Date().toISOString() } : { rejectionReason: '', rejectedAt: '' }),
+            }
+          : undefined;
+        setUsers(prev =>
+          prev.map(u =>
+            u.userId === userId
+              ? {
+                  ...u,
+                  status: newStatus,
+                  ...(updatedUser || {}),
+                  ...(newStatus === 'rejected' ? { rejectionReason } : { rejectionReason: '', rejectedAt: '' }),
+                }
+              : u
+          )
+        );
         if (selectedAuditUser && selectedAuditUser.user.userId === userId) {
           setSelectedAuditUser({
             ...selectedAuditUser,
-            user: { ...selectedAuditUser.user, status: newStatus, ...(res.user || {}) },
+            user: {
+              ...selectedAuditUser.user,
+              status: newStatus,
+              ...(updatedUser || {}),
+              ...(newStatus === 'rejected' ? { rejectionReason } : { rejectionReason: '', rejectedAt: '' }),
+            },
           });
         }
-        if (res.user && auth.currentUser?.emailVerified && auth.currentUser?.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL) {
-          syncUserToFirestore(res.user, true).catch(() => {});
-        }
         setLivePendingAlerts(prev => prev.filter(a => a.userId !== userId));
+        const targetSnapshot = updatedUser || users.find(u => u.userId === userId);
+        void updateUserStatusInFirestore(userId, newStatus, {
+          ...(targetSnapshot || {}),
+          ...(newStatus === 'rejected' ? { rejectionReason, rejectedAt: new Date().toISOString() } : {}),
+        }).catch(() => {});
+
+        if (getGoogleAccessToken()) {
+          void updateUserStatusInSheet(userId, newStatus, rejectionReason)
+            .then(ok => {
+              if (ok) {
+                setSheetRows(prev =>
+                  prev.map(r =>
+                    r.userId.toLowerCase() === userId.toLowerCase()
+                      ? { ...r, status: newStatus, rejectionReason: newStatus === 'rejected' ? rejectionReason : '' }
+                      : r
+                  )
+                );
+              }
+            })
+            .catch(() => {});
+        }
+
         showToast(
           newStatus === 'active'
             ? '✅ सदस्य सफलतापूर्वक Approve व Active हो गया!'
-            : '❌ सदस्य अनुरोध अस्वीकृत कर दिया गया।',
+            : '❌ सदस्य अनुरोध अस्वीकृत कर दिया गया (कारण सुरक्षित सेव हो गया है)।',
           newStatus === 'active' ? 'success' : 'info'
         );
-        // Refresh overview stats
         api.getAdminOverview(adminPassword).then(d => {
           if (d.success) setStats(d.stats);
         });
@@ -1583,6 +1398,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
     } catch (e: any) {
       showToast(e.message || 'Failed to update user status', 'error');
     }
+  };
+
+  const handleToggleUserStatus = async (userId: string, newStatus: 'active' | 'rejected') => {
+    if (newStatus === 'rejected') {
+      const targetUser = users.find(u => u.userId === userId);
+      openActionModal({
+        title: `सदस्य को अस्वीकृत (Reject) करें · ${targetUser?.fullName || userId}`,
+        description:
+          'अस्वीकृत किए गए सदस्य का पूरा डेटा हमेशा सुरक्षित सेव रहेगा (डिलीट नहीं होगा)। सदस्य जब भी लॉगिन करेगा, उसे यह अस्वीकृति कारण पॉपअप में दिखेगा।',
+        confirmLabel: 'Reject करें व कारण सेव करें',
+        variant: 'reject',
+        needsInput: true,
+        inputLabel: 'अस्वीकृत करने का कारण (Rejection Reason) *',
+        inputPlaceholder: 'उदा. गलत UTR नंबर / पेमेंट स्क्रीनशॉट मैच नहीं हुआ / डुप्लीकेट विवरण',
+        inputRequired: true,
+        onConfirm: async (reason) => {
+          await executeUserStatusUpdate(userId, 'rejected', reason.trim());
+        },
+      });
+      return;
+    }
+    await executeUserStatusUpdate(userId, 'active', '');
   };
 
   const handleOpenSwiShareModal = (u: UserProfile) => {
@@ -1638,9 +1475,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
               'success'
             );
             setPlanUpgrades(prev => prev.map(u => (u.id === upgradeId ? { ...u, status } : u)));
-            if (res.user && auth.currentUser?.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL) {
-              syncUserToFirestore(res.user, true).catch(() => {});
-            }
             loadAdminData();
           } else {
             showToast(res.message || 'कार्रवाई विफल रही', 'error');
@@ -1756,16 +1590,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
     try {
       const updated = await api.updateSettings(settingsForm, adminPassword);
       onUpdateSettings(updated);
-      const isCloudLive = Boolean(
-        auth.currentUser?.emailVerified && auth.currentUser?.email?.toLowerCase() === ADMIN_GOOGLE_EMAIL
-      );
-      if (isCloudLive) {
-        setSettingsMsg('Platform settings, UPI details & QR updated and published to Cloud across all devices!');
-        showToast('✅ Settings & UPI/QR Cloud पर सभी डिवाइसेस के लिए अपडेट हो गए!', 'success');
-      } else {
-        setSettingsMsg('लोकल में सेव हो गया — सभी डिवाइस व playesp.github.io पर लाइव करने के लिए ऊपर "Connect & Sync Now" दबाएं।');
-        showToast('⚠️ लोकल सेव हुआ! दूसरे डिवाइस/playesp.github.io पर पब्लिश करने हेतु ऊपर "Connect & Sync Now" करें।', 'warning', 'Cloud Sync Pending', 6000);
-      }
+      setSettingsMsg('Platform settings, UPI details & QR updated successfully!');
+      showToast('✅ Settings व UPI/QR सफलतापूर्वक सेव हो गए!', 'success');
     } catch (err: any) {
       setSettingsMsg(err.message || 'Failed to save settings');
     } finally {
@@ -1791,11 +1617,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           dailyEarningEst: '₹25 - ₹250 / day',
           referralBonusPercent: 40,
         });
-        if (!isCloudAdminConnected) {
-          showToast('⚠️ सर्विस लोकल जुड़ गई — सभी URLs पर सिंक करने हेतु "Connect & Sync Now" दबाएं!', 'warning');
-        } else {
-          showToast('✅ नई सर्विस Cloud पर लाइव अपडेट हो गई!', 'success');
-        }
+        showToast('✅ नई सर्विस सफलतापूर्वक जुड़ गई!', 'success');
       }
     } catch (e: any) {
       showToast(e.message || 'Failed to add service', 'error');
@@ -1813,10 +1635,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           const res = await api.deleteService(serviceId, adminPassword);
           if (res.success) {
             setServices(res.services);
-            showToast(
-              isCloudAdminConnected ? 'सर्विस हटाकर Cloud पर अपडेट की गई' : 'सर्विस लोकल हटाई गई (Cloud Sync हेतु Sync Now दबाएं)',
-              'info'
-            );
+            showToast('सर्विस सफलतापूर्वक हटा दी गई', 'info');
           }
         } catch (e: any) {
           showToast(e.message || 'Failed to delete service', 'error');
@@ -1839,14 +1658,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const businessUsersCount = users.filter(u => u.accountType !== 'gamer').length;
   const gamerUsersCount = users.filter(u => u.accountType === 'gamer').length;
   const pendingBusinessUsers = users.filter(u => u.accountType !== 'gamer' && u.status === 'pending');
-  const playespUsersCount = users.filter(u => (u.registeredFromHost || '').toLowerCase().includes('playesp.github.io')).length;
-  const isCloudAdminConnected = Boolean(cloudConnectedEmail && cloudConnectedEmail.toLowerCase() === ADMIN_GOOGLE_EMAIL);
 
   const filteredUsers = users.filter(u => {
     if (statusFilter !== 'all' && u.status !== statusFilter) return false;
     if (accountTypeFilter === 'gamer' && u.accountType !== 'gamer') return false;
     if (accountTypeFilter === 'business' && u.accountType === 'gamer') return false;
-    if (originFilter === 'playesp' && !(u.registeredFromHost || '').toLowerCase().includes('playesp.github.io')) return false;
     const q = (searchMember || '').trim().toLowerCase();
     if (!q) return true;
     return (
@@ -1861,8 +1677,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       (u.chosenServiceCode || '').toLowerCase().includes(q) ||
       (u.chosenServiceName || '').toLowerCase().includes(q) ||
       (u.paymentUtr || '').toLowerCase().includes(q) ||
-      (u.roomAddress || '').toLowerCase().includes(q) ||
-      (u.registeredFromHost || '').toLowerCase().includes(q)
+      (u.roomAddress || '').toLowerCase().includes(q)
     );
   });
 
@@ -1880,16 +1695,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <span className="text-[10px] bg-[#ffe500] text-[#212121] font-bold px-2 py-0.5 rounded-sm">
                 SECURE
               </span>
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-sm border ${
-                isCloudAdminConnected
-                  ? 'bg-emerald-500/25 border-emerald-200 text-emerald-100'
-                  : 'bg-amber-400/25 border-amber-200 text-amber-100'
-              }`}>
-                {isCloudAdminConnected ? '● Cloud Bridge LIVE' : '○ Connect Cloud Bridge'}
-              </span>
             </div>
             <p className="text-xs text-blue-100 mt-0.5">
-              Total Control System • playesp.github.io &amp; Live URL Sync • ESP Earning ({businessUsersCount}) + Free Gaming ({gamerUsersCount})
+              Total Control System • ESP Earning ({businessUsersCount}) + Free Gaming ({gamerUsersCount})
             </p>
           </div>
         </div>
@@ -1905,13 +1713,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleAdminCloudSync}
+            onClick={handleRefreshAdminData}
             disabled={cloudSyncing}
             aria-busy={cloudSyncing}
             className="px-4 py-2 rounded-sm text-xs font-bold text-[#212121] bg-[#ffe500] hover:bg-yellow-300 transition cursor-pointer shadow-2xs disabled:opacity-60 flex items-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
-            <span>{cloudSyncing ? 'Syncing Firestore...' : isCloudAdminConnected ? 'Sync Now' : 'Connect & Sync Now'}</span>
+            <span>{cloudSyncing ? 'Refreshing...' : 'Refresh Data'}</span>
           </button>
           <button
             onClick={onLogoutAdmin}
@@ -1982,12 +1790,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     <p className="text-xs sm:text-sm font-extrabold text-[#212121]">
                       🔔 {pendingBusinessUsers.length} Business Plan रजिस्ट्रेशन Approval के लिए Pending है!
                     </p>
-                    {realtimeStreamLive && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-emerald-600 text-white text-[10px] font-extrabold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
-                        LIVE onSnapshot{liveStreamUpdatedAt ? ` · ${liveStreamUpdatedAt}` : ''}
-                      </span>
-                    )}
                     {livePendingAlerts.length > 0 && (
                       <span className="px-2 py-0.5 rounded-sm bg-[#fb641b] text-white text-[10px] font-extrabold">
                         +{livePendingAlerts.length} New Arrival
@@ -2127,103 +1929,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </div>
       )}
 
-      {/* Global Cross-Origin Cloud Sync Banner (Always visible across all Admin tabs) */}
-      <div className={`rounded-md p-3.5 sm:p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs ${
-        isCloudAdminConnected
-          ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-          : 'bg-blue-50 border-blue-200 text-blue-950'
-      }`}>
-        <div className="flex items-start gap-2.5">
-          <Globe className={`w-5 h-5 shrink-0 mt-0.5 ${isCloudAdminConnected ? 'text-[#388e3c]' : 'text-[#2874f0]'}`} />
-          <div>
-            <p className="text-xs sm:text-sm font-bold flex items-center flex-wrap gap-2">
-              <span>
-                {isCloudAdminConnected
-                  ? `☁️ Cross-Origin Live Cloud Sync Active (${cloudConnectedEmail})`
-                  : '🌐 दूसरे डिवाइस या https://playesp.github.io/ से सभी नए रजिस्ट्रेशन डेटा यहाँ लाइव देखने के लिए Cloud Sync कनेक्ट करें'}
-              </span>
-              {realtimeStreamLive && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-emerald-600 text-white text-[10px] font-extrabold">
-                  ● Real-Time onSnapshot
-                </span>
-              )}
-            </p>
-            <p className="text-[11px] opacity-85 mt-0.5">
-              {cloudSyncing
-                ? 'Firestore सर्वर से सभी यूज़र्स व नए रजिस्ट्रेशन ताज़ा लोड हो रहे हैं...'
-                : isCloudAdminConnected
-                ? `सभी यूज़र का पूरा फॉर्म डेटा, पासवर्ड, स्क्रीनशॉट, पता, UTR व अपग्रेड सिंक हैं${
-                    lastCloudSyncInfo
-                      ? ` · Last Sync: ${lastCloudSyncInfo.syncedAt} (+${lastCloudSyncInfo.imported} New, ${lastCloudSyncInfo.updated ?? 0} Updated, Total: ${lastCloudSyncInfo.total})`
-                      : ''
-                  }।`
-                : `एक बार "${ADMIN_GOOGLE_EMAIL}" से Sync Now दबाते ही दूसरे ब्राउज़र, मोबाइल या playesp.github.io पर किए गए सभी रजिस्ट्रेशन तुरंत यहाँ दिखने लगेंगे।`}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={handleAdminCloudSync}
-          disabled={cloudSyncing}
-          aria-busy={cloudSyncing}
-          className="px-3.5 py-2 rounded-sm text-xs font-extrabold bg-[#2874f0] hover:bg-[#1c62d6] text-white cursor-pointer shrink-0 flex items-center gap-1.5 disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
-          <span>
-            {cloudSyncing
-              ? 'Syncing...'
-              : isCloudAdminConnected
-              ? 'Sync Now'
-              : 'Connect & Sync Now'}
-          </span>
-        </button>
-      </div>
-
-      {domainAuthHelpHost && (
-        <div className="bg-amber-50 border-2 border-amber-400 rounded-md p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-amber-950">
-          <div className="space-y-1 text-xs">
-            <p className="font-extrabold">
-              ⚠️ Domain Authorization Required ({domainAuthHelpHost})
-            </p>
-            <p className="text-[11px] leading-snug">
-              Google Cloud Sign-In चालू करने के लिए Firebase Console ➔ Authentication ➔ Settings ➔ <strong>Authorized domains</strong> में इस डोमेन को जोड़ें:
-            </p>
-            <div className="flex flex-wrap items-center gap-2 mt-1">
-              <div className="inline-flex items-center gap-2 bg-white border border-amber-300 rounded-xs px-2.5 py-1">
-                <span className="font-mono font-bold text-[#212121]">{domainAuthHelpHost}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(domainAuthHelpHost);
-                    setCopiedDomainHelp(true);
-                    setTimeout(() => setCopiedDomainHelp(false), 2000);
-                  }}
-                  className="px-2 py-0.5 rounded-xs bg-[#2874f0] text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  {copiedDomainHelp ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedDomainHelp ? 'Copied' : 'Copy Domain'}</span>
-                </button>
-              </div>
-              <a
-                href="https://console.firebase.google.com/project/gen-lang-client-0338789155/authentication/settings"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xs bg-amber-900 hover:bg-amber-950 text-white text-[10px] font-bold"
-              >
-                <span>Open Firebase Auth Settings ↗</span>
-              </a>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setDomainAuthHelpHost(null)}
-            className="px-3 py-1.5 rounded-sm bg-white border border-amber-300 text-amber-900 text-[11px] font-bold cursor-pointer self-start sm:self-center shrink-0"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
       {/* Admin Tabs */}
       <div className="bg-white border border-slate-200 rounded-md p-2 flex overflow-x-auto gap-1.5 text-xs font-bold no-scrollbar shadow-2xs">
         <button
@@ -2235,6 +1940,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
           }`}
         >
           Members Verification &amp; Audit ({users.length})
+        </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('google_sheets');
+            if (getGoogleAccessToken()) {
+              void loadGoogleSheetData();
+            }
+          }}
+          className={`px-3.5 py-2 rounded-sm transition cursor-pointer whitespace-nowrap flex items-center space-x-1.5 ${
+            activeTab === 'google_sheets'
+              ? 'bg-[#388e3c] text-white'
+              : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+          }`}
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <span>📊 Google Sheets ({sheetRows.length || users.length})</span>
         </button>
 
         <button
@@ -2692,12 +2414,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
         <div className="space-y-4">
 
           {/* Dual Account-Type Filter Cards (ESP Earning vs Free Gaming) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
               type="button"
-              onClick={() => { setAccountTypeFilter('all'); setOriginFilter('all'); }}
+              onClick={() => setAccountTypeFilter('all')}
               className={`p-3 rounded-md border text-left transition cursor-pointer ${
-                accountTypeFilter === 'all' && originFilter === 'all'
+                accountTypeFilter === 'all'
                   ? 'bg-[#2874f0] text-white border-[#1c62d6] shadow-sm'
                   : 'bg-white text-[#212121] border-slate-200 hover:border-[#2874f0]'
               }`}
@@ -2712,7 +2434,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             <button
               type="button"
-              onClick={() => { setAccountTypeFilter('business'); setOriginFilter('all'); }}
+              onClick={() => setAccountTypeFilter('business')}
               className={`p-3 rounded-md border text-left transition cursor-pointer ${
                 accountTypeFilter === 'business'
                   ? 'bg-[#388e3c] text-white border-[#2e7d32] shadow-sm'
@@ -2729,7 +2451,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             <button
               type="button"
-              onClick={() => { setAccountTypeFilter('gamer'); setOriginFilter('all'); }}
+              onClick={() => setAccountTypeFilter('gamer')}
               className={`p-3 rounded-md border text-left transition cursor-pointer ${
                 accountTypeFilter === 'gamer'
                   ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
@@ -2742,23 +2464,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
               <div className="text-lg sm:text-xl font-black mt-1 tabular-nums">{gamerUsersCount}</div>
               <div className="text-[10px] opacity-85">मुफ़्त गेमिंग अकाउंट यूज़र</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => { setAccountTypeFilter('all'); setOriginFilter(prev => prev === 'playesp' ? 'all' : 'playesp'); }}
-              className={`p-3 rounded-md border text-left transition cursor-pointer ${
-                originFilter === 'playesp'
-                  ? 'bg-[#fb641b] text-white border-orange-700 shadow-sm'
-                  : 'bg-amber-50 text-amber-950 border-amber-200 hover:border-[#fb641b]'
-              }`}
-            >
-              <div className="flex items-center justify-between text-[11px] font-bold uppercase opacity-90">
-                <span>playesp.github.io</span>
-                <Globe className="w-4 h-4" />
-              </div>
-              <div className="text-lg sm:text-xl font-black mt-1 tabular-nums">{playespUsersCount}</div>
-              <div className="text-[10px] opacity-85">GitHub Live Portal Origin</div>
             </button>
           </div>
 
@@ -2777,25 +2482,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
               <button
                 type="button"
-                onClick={handleAdminCloudSync}
+                onClick={handleRefreshAdminData}
                 disabled={cloudSyncing}
                 aria-busy={cloudSyncing}
                 className="px-3.5 py-2 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60 shadow-2xs"
-                title="Firestore से पूरे यूज़र डेटा को तुरंत री-फ़ेच और वेरिफाई करें"
+                title="सदस्य सूची व सभी डेटा ताज़ा करें"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                <span>{cloudSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                <span>{cloudSyncing ? 'Refreshing...' : 'Refresh'}</span>
               </button>
-
-              {lastCloudSyncInfo && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold shrink-0">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#388e3c] shrink-0" />
-                  <span>
-                    Synced {lastCloudSyncInfo.syncedAt} · {lastCloudSyncInfo.total} Users
-                    {lastCloudSyncInfo.imported > 0 ? ` (+${lastCloudSyncInfo.imported} New)` : ''}
-                  </span>
-                </span>
-              )}
             </div>
 
             {/* Quick Status Filter Buttons */}
@@ -2851,10 +2546,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <tbody className="divide-y divide-slate-200">
                   {filteredUsers.map(u => {
                     const isGamer = u.accountType === 'gamer';
-                    const isPlayEsp = (u.registeredFromHost || '').toLowerCase().includes('playesp.github.io');
                     return (
                       <tr key={u.id || u.userId} className="hover:bg-[#f5f8ff] align-top">
-                        {/* Identity + Room + Account Type + Host */}
+                        {/* Identity + Room + Account Type */}
                         <td className="py-3 px-3 space-y-1 min-w-[155px]">
                           <div className="font-mono font-black text-[#2874f0] select-all">{u.userId}</div>
                           {u.gamingId && (
@@ -2873,11 +2567,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             }`}>
                               {isGamer ? '🎮 FREE GAMING' : '💼 ESP EARNING'}
                             </span>
-                            {isPlayEsp && (
-                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-sm bg-orange-100 text-orange-800 border border-orange-200">
-                                🌐 playesp.github.io
-                              </span>
-                            )}
                           </div>
                         </td>
 
@@ -2961,7 +2650,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         </td>
 
                         {/* Status & Devices */}
-                        <td className="py-3 px-3 space-y-1.5">
+                        <td className="py-3 px-3 space-y-1.5 max-w-[180px]">
                           <span
                             className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-sm ${
                               u.status === 'active'
@@ -2973,6 +2662,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           >
                             {u.status.toUpperCase()}
                           </span>
+                          {u.status === 'rejected' && u.rejectionReason && (
+                            <div className="text-[10px] text-rose-800 bg-rose-50 border border-rose-200 rounded-xs px-1.5 py-1 leading-snug">
+                              <strong>वजह:</strong> {u.rejectionReason}
+                            </div>
+                          )}
                           <div className="text-[10px] text-slate-500 font-mono">
                             📱 {(u.activeSessions || []).length}/4 Devices
                           </div>
@@ -3043,7 +2737,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   {filteredUsers.length === 0 && (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
-                        कोई यूज़र इस फ़िल्टर में नहीं मिला। यदि यूज़र ने <strong>playesp.github.io</strong> पर रजिस्टर किया है तो ऊपर <strong>"☁️ Sync Cloud (playesp.github.io)"</strong> बटन दबाएँ।
+                        कोई यूज़र इस फ़िल्टर में नहीं मिला। ऊपर सर्च बॉक्स या फ़िल्टर बदलकर जांचें।
                       </td>
                     </tr>
                   )}
@@ -5650,6 +5344,266 @@ export const AdminView: React.FC<AdminViewProps> = ({
         );
       })()}
 
+      {/* ===================== TAB: GOOGLE SHEETS LIVE CONTROL & SYNC ===================== */}
+      {activeTab === 'google_sheets' && (() => {
+        const sq = sheetSearch.toLowerCase().trim();
+        const displayList = sheetRows.length > 0
+          ? sheetRows.map(r => {
+              const liveUser = users.find(u => u.userId.toLowerCase() === r.userId.toLowerCase());
+              return {
+                ...r,
+                status: liveUser?.status || r.status || 'pending',
+                rejectionReason: liveUser?.rejectionReason || r.rejectionReason || '',
+                balance: liveUser ? String(liveUser.balance ?? 0) : r.balance,
+                coins: liveUser ? String(liveUser.coins ?? 0) : r.coins,
+              };
+            })
+          : users.map((u, i) => ({
+              rowNumber: i + 2,
+              userId: u.userId,
+              fullName: u.fullName,
+              username: u.username ? `@${u.username}` : '',
+              phone: u.phone || '',
+              email: u.email || '',
+              plan: u.chosenServiceCode || (u.accountType === 'gamer' ? 'GAMING' : 'EMO'),
+              fee: String(u.joiningFee ?? 0),
+              paymentUtr: u.paymentUtr || '',
+              sponsorId: u.sponsorId || '',
+              accountType: u.accountType || 'business',
+              status: u.status || 'pending',
+              rejectionReason: u.rejectionReason || '',
+              balance: String(u.balance ?? 0),
+              coins: String(u.coins ?? 0),
+              registeredHost: u.registeredFromHost || '',
+              joinedAt: u.createdAt || u.joiningDate || '',
+              updatedAt: u.updatedAt || '',
+            }));
+
+        const filteredSheetRows = displayList.filter(r => {
+          const matchesStatus = sheetStatusFilter === 'all' || r.status.toLowerCase() === sheetStatusFilter;
+          const matchesSearch =
+            !sq ||
+            r.fullName.toLowerCase().includes(sq) ||
+            r.userId.toLowerCase().includes(sq) ||
+            r.phone.includes(sq) ||
+            r.paymentUtr.toLowerCase().includes(sq) ||
+            r.plan.toLowerCase().includes(sq) ||
+            r.sponsorId.toLowerCase().includes(sq);
+          return matchesStatus && matchesSearch;
+        });
+
+        return (
+          <div className="space-y-4">
+            <div className="bg-white border border-emerald-200 rounded-md p-4 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
+                <div className="space-y-1">
+                  <h3 className="text-sm sm:text-base font-black text-[#212121] flex items-center gap-2">
+                    <FileSpreadsheet className="w-5 h-5 text-[#388e3c]" />
+                    <span>ESP Members Master Google Sheet (Live Approve / Reject &amp; Zero Data Loss)</span>
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    सभी नए-पुराने और Rejected मेंबर्स का पूरा डेटा Google Sheet और Cloud Firestore में सुरक्षित सेव रहता है। आप यहीं से हर यूज़र को Approve या Reject (कारण सहित) कर सकते हैं।
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={googleAuthBusy}
+                    onClick={handleConnectGoogleAdmin}
+                    className="px-3.5 py-2 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>
+                      {googleAuthBusy
+                        ? 'Connecting...'
+                        : hasSheetsAccess
+                        ? `Google Connected (${googleEmail || ADMIN_OWNER_EMAIL})`
+                        : 'Connect Google & Auto-Create Sheet'}
+                    </span>
+                  </button>
+
+                  {hasSheetsAccess && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={sheetLoading}
+                        onClick={() => loadGoogleSheetData()}
+                        className="px-3 py-2 rounded-sm bg-[#f1f3f6] hover:bg-slate-200 border border-slate-300 text-[#212121] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
+                        <span>Refresh Sheet</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={sheetSyncing}
+                        onClick={handleConfirmSyncUsersToSheet}
+                        className="px-3.5 py-2 rounded-sm bg-[#388e3c] hover:bg-[#2e7d32] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{sheetSyncing ? 'Syncing Sheet...' : `Sync All (${users.length}) to Sheet`}</span>
+                      </button>
+                    </>
+                  )}
+
+                  {sheetUrl && (
+                    <a
+                      href={sheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 rounded-sm bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Google Sheet</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {sheetError && (
+                <div className="p-3 rounded-sm bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
+                  {sheetError}
+                </div>
+              )}
+
+              {!hasSheetsAccess && (
+                <div className="p-3 rounded-sm bg-amber-50 border border-amber-200 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>
+                    असली Google Sheet ऑटो-जेनरेट करने और लाइव सिंक करने के लिए <strong>&quot;Connect Google &amp; Auto-Create Sheet&quot;</strong> पर क्लिक करें ({ADMIN_OWNER_EMAIL})। नीचे अभी लाइव डेटाबेस प्रीव्यू दिख रहा है।
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                <div className="relative w-full sm:w-80">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Sheet में नाम, ID, Phone, UTR, Plan खोजें..."
+                    value={sheetSearch}
+                    onChange={e => setSheetSearch(e.target.value)}
+                    className="w-full bg-[#f9fafb] border border-slate-300 rounded-sm pl-9 pr-3.5 py-2 text-xs text-[#212121] outline-none focus:border-[#388e3c]"
+                  />
+                </div>
+                <div className="flex items-center flex-wrap gap-1 bg-[#f1f3f6] p-1 rounded-sm border border-slate-200 text-[11px] font-bold">
+                  {(['all', 'pending', 'active', 'rejected'] as const).map(st => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setSheetStatusFilter(st)}
+                      className={`px-2.5 py-1 rounded-sm cursor-pointer uppercase ${
+                        sheetStatusFilter === st
+                          ? 'bg-[#388e3c] text-white'
+                          : 'text-slate-600 hover:text-[#212121]'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-sm overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-[#f9fafb] border-b border-slate-200 text-[10px] uppercase text-slate-600">
+                      <th className="py-2 px-2.5">Row</th>
+                      <th className="py-2 px-2.5">User ID &amp; Mode</th>
+                      <th className="py-2 px-2.5">Member &amp; Contact</th>
+                      <th className="py-2 px-2.5">Plan / UTR</th>
+                      <th className="py-2 px-2.5">Sponsor / Wallet</th>
+                      <th className="py-2 px-2.5">Status &amp; Rejection Reason</th>
+                      <th className="py-2 px-2.5 text-right">Sheet Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredSheetRows.map((row) => (
+                      <tr key={`${row.rowNumber}-${row.userId}`} className="hover:bg-emerald-50/40 align-top">
+                        <td className="py-2.5 px-2.5 font-mono text-[10px] text-slate-500">#{row.rowNumber}</td>
+                        <td className="py-2.5 px-2.5 space-y-0.5">
+                          <div className="font-mono font-black text-[#2874f0] select-all">{row.userId}</div>
+                          <div className="text-[10px] text-slate-500 uppercase">{row.accountType || 'business'}</div>
+                        </td>
+                        <td className="py-2.5 px-2.5 space-y-0.5">
+                          <div className="font-bold text-[#212121]">{row.fullName}</div>
+                          <div className="text-[10px] font-mono text-slate-600">{row.phone} {row.username ? `· ${row.username}` : ''}</div>
+                          <div className="text-[10px] text-slate-500">{row.email}</div>
+                        </td>
+                        <td className="py-2.5 px-2.5 space-y-0.5">
+                          <div className="font-bold text-[#388e3c]">{row.plan} (₹{row.fee})</div>
+                          <div className="text-[10px] font-mono text-slate-700">UTR: {row.paymentUtr || '—'}</div>
+                        </td>
+                        <td className="py-2.5 px-2.5 space-y-0.5 text-[10px]">
+                          <div className="font-mono text-[#2874f0]">Sp: {row.sponsorId || 'ROOT'}</div>
+                          <div className="font-mono text-slate-700">₹{row.balance} · 🪙 {row.coins}</div>
+                          {row.registeredHost && <div className="text-slate-400">{row.registeredHost}</div>}
+                        </td>
+                        <td className="py-2.5 px-2.5 space-y-1 max-w-[180px]">
+                          <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-xs uppercase ${
+                            row.status === 'active'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : row.status === 'pending'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {row.status}
+                          </span>
+                          {row.status === 'rejected' && row.rejectionReason && (
+                            <p className="text-[10px] text-rose-800 bg-rose-50 border border-rose-200 rounded-xs px-1.5 py-0.5">
+                              {row.rejectionReason}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {row.status !== 'active' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openActionModal({
+                                    title: `Sheet से Approve करें · ${row.fullName}`,
+                                    description: `क्या आप ${row.userId} (${row.fullName}) को Approve कर सक्रिय करना चाहते हैं? यह बदलाव डेटाबेस और Google Sheet दोनों में सेव होगा।`,
+                                    confirmLabel: 'Approve करें',
+                                    variant: 'approve',
+                                    onConfirm: async () => {
+                                      await executeUserStatusUpdate(row.userId, 'active', '');
+                                    },
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-sm bg-[#388e3c] hover:bg-[#2e7d32] text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {row.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleUserStatus(row.userId, 'rejected')}
+                                className="px-2.5 py-1 rounded-sm bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredSheetRows.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-xs text-slate-500">
+                          Sheet में कोई रिकॉर्ड नहीं मिला।
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ===================== REUSABLE INLINE ADMIN ACTION MODAL ===================== */}
       {actionModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -6001,7 +5955,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     ⚙️ ESP Admin Total Control Center
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    सभी यूज़र्स का डेटा, पासवर्ड, बैलेंस, रूम, डिवाइस और playesp.github.io सिंक कंट्रोल
+                    सभी यूज़र्स का डेटा, पासवर्ड, बैलेंस, रूम और डिवाइस कंट्रोल
                   </p>
                 </div>
               </div>
@@ -6014,8 +5968,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </button>
             </div>
 
-            {/* Live Counters + Cloud Pull */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {/* Live Counters */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="p-3 rounded-sm bg-blue-50 border border-blue-200">
                 <div className="text-[10px] font-bold uppercase text-blue-700">Total Database</div>
                 <div className="text-lg font-black text-[#2874f0]">{users.length} Users</div>
@@ -6027,10 +5981,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <div className="p-3 rounded-sm bg-indigo-50 border border-indigo-200">
                 <div className="text-[10px] font-bold uppercase text-indigo-700">Free Gaming</div>
                 <div className="text-lg font-black text-indigo-700">{gamerUsersCount} Players</div>
-              </div>
-              <div className="p-3 rounded-sm bg-amber-50 border border-amber-200">
-                <div className="text-[10px] font-bold uppercase text-amber-800">playesp.github.io</div>
-                <div className="text-lg font-black text-[#fb641b]">{playespUsersCount} Synced</div>
               </div>
             </div>
 
@@ -6087,75 +6037,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleAdminCloudSync()}
+                onClick={() => handleRefreshAdminData()}
                 disabled={cloudSyncing}
                 aria-busy={cloudSyncing}
                 className="p-2.5 rounded-sm bg-[#ffe500] text-[#212121] font-black text-left cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                <span>{cloudSyncing ? 'Syncing...' : 'Sync Now (Firestore)'}</span>
+                <span>{cloudSyncing ? 'Refreshing...' : 'Refresh Database'}</span>
               </button>
-            </div>
-
-            {/* Live Backend API Bridge URL (Connect playesp.github.io directly to Live Server API) */}
-            <div className="bg-blue-50 border border-blue-200 rounded-sm p-3.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-black text-[#212121]">
-                  <Link2 className="w-4 h-4 text-[#2874f0]" />
-                  <span>🌐 Live Backend API Bridge URL (Cross-Origin Sync)</span>
-                </div>
-                <span className="text-[10px] font-mono bg-white border border-blue-200 px-2 py-0.5 rounded-xs text-[#2874f0] font-bold">
-                  {getConfiguredApiBaseUrl() ? `Connected: ${getConfiguredApiBaseUrl()}` : `Same-Origin / Firestore Bridge (${typeof window !== 'undefined' ? window.location.hostname : 'web'})`}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-600">
-                यदि आप GitHub Pages (playesp.github.io) और Live Server को एक ही रियल-टाइम Express API से जोड़ना चाहते हैं, तो नीचे अपना Live Server URL डालकर Test &amp; Save करें:
-              </p>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="url"
-                  value={liveApiUrlInput}
-                  onChange={e => {
-                    setLiveApiUrlInput(e.target.value);
-                    setLiveApiStatusMsg(null);
-                  }}
-                  placeholder="https://your-live-server-url.run.app"
-                  className="flex-1 bg-white border border-slate-300 rounded-sm px-3 py-1.5 text-xs font-mono outline-none focus:border-[#2874f0]"
-                />
-                <button
-                  type="button"
-                  disabled={liveApiTesting}
-                  onClick={async () => {
-                    const cleaned = liveApiUrlInput.trim();
-                    if (!cleaned) {
-                      setConfiguredApiBaseUrl('');
-                      setLiveApiStatusMsg({ ok: true, text: '✅ Same-Origin / Firestore Cloud Mode पर रीसेट किया गया।' });
-                      showToast('Live API Override हटा दिया गया — Default Cloud Mode सक्रिय है।', 'info');
-                      await loadAdminData();
-                      return;
-                    }
-                    setLiveApiTesting(true);
-                    const result = await testLiveApiConnection(cleaned);
-                    setLiveApiTesting(false);
-                    if (result.ok) {
-                      setConfiguredApiBaseUrl(cleaned);
-                      setLiveApiStatusMsg({ ok: true, text: `✅ Live API Connected (${result.usersCount ?? 0} server users)` });
-                      showToast('🌐 Live Backend API सफलतापूर्वक कनेक्ट व सेव हो गया!', 'success');
-                      await loadAdminData();
-                    } else {
-                      setLiveApiStatusMsg({ ok: false, text: `❌ ${result.error || 'कनेक्शन विफल'}` });
-                    }
-                  }}
-                  className="px-3.5 py-1.5 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white font-bold text-xs cursor-pointer disabled:opacity-50 shrink-0"
-                >
-                  {liveApiTesting ? 'Testing...' : liveApiUrlInput.trim() ? 'Test & Save Live API' : 'Use Default Mode'}
-                </button>
-              </div>
-              {liveApiStatusMsg && (
-                <p className={`text-[11px] font-bold ${liveApiStatusMsg.ok ? 'text-[#388e3c]' : 'text-rose-600'}`}>
-                  {liveApiStatusMsg.text}
-                </p>
-              )}
             </div>
 
             {/* Quick Pick Any User for Instant Total Control */}

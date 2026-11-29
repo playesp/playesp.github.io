@@ -544,8 +544,27 @@ export const WePlayAppGiftModal: React.FC<WePlayAppGiftModalProps> = ({
                 })}
               </div>
 
+              {/* Combo Cashback Banner */}
+              <div className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold flex items-center justify-between gap-2">
+                <span>🎁 Gift Combo Coins Return:</span>
+                <span>
+                  {comboCount >= 10
+                    ? `इस x${comboCount} कॉम्बो पर +${Math.min(
+                        Math.max(1, totalCost - 1),
+                        Math.max(
+                          1,
+                          Math.floor(
+                            totalCost *
+                              (comboCount >= 520 ? 0.15 : comboCount >= 99 ? 0.12 : comboCount >= 66 ? 0.1 : 0.08)
+                          )
+                        )
+                      ).toLocaleString()} 🪙 Coins तुरंत वापस मिलेंगे!`
+                    : 'x10+ चुनें या तेज़ Combo टैप करें — 8%–15% Coins Return + मैसेज पाएं!'}
+                </span>
+              </div>
+
               {/* Combo Presets & Send Action */}
-              <div className="pt-3 border-t border-white/15 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="pt-2 border-t border-white/15 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <div className="flex items-center space-x-1 overflow-x-auto max-w-full pb-1 no-scrollbar">
                   <span className="text-[11px] text-indigo-200 shrink-0 font-bold mr-1">कॉम्बो:</span>
                   {COMBO_MULTIPLIERS.map((num) => (

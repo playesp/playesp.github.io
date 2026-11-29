@@ -58,77 +58,83 @@ import {
   pushReferralToCloud,
 } from './firebase.ts';
 
-function safeGetStorageItem(key: string): string {
+export const DEFAULT_CLOUD_BACKEND_URL =
+  'https://ais-pre-b42wskkbqp347btvu3rkyx-396064223583.asia-northeast1.run.app';
+const BACKEND_URL_OVERRIDE_KEY = 'esp_backend_url_override';
+const PENDING_REG_SYNC_KEY = 'esp_pending_reg_sync_v1';
+
+export interface PendingRegistrationSync {
+  id: string;
+  formData: any;
+  createdAt: string;
+  lastAttemptAt?: string;
+  errorMessage?: string;
+  serverSynced: boolean;
+  cloudSynced: boolean;
+  partialUser?: Partial<UserProfile>;
+}
+
+let sameOriginStaticDetected =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('.github.io') ||
+    window.location.protocol === 'file:');
+
+let remoteCloudOffline = false;
+
+function isKnownDynamicServerHost(): boolean {
+  if (typeof window === 'undefined') return true;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app')
+  );
+}
+
+export function resolveRemoteBackendUrl(): string {
+  try {
+    const override =
+      typeof localStorage !== 'undefined'
+        ? (localStorage.getItem(BACKEND_URL_OVERRIDE_KEY) || '').trim()
+        : '';
+    if (override) return override.replace(/\/+$/, '');
+  } catch {}
+  const envUrl = String((import.meta as any)?.env?.VITE_API_BASE_URL || '').trim();
+  if (envUrl && /^https?:\/\//i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  return DEFAULT_CLOUD_BACKEND_URL;
+}
+
+export function resolveApiBaseUrl(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return window.localStorage.getItem(key) || '';
-  } catch {
-    return '';
+    const override = (localStorage.getItem(BACKEND_URL_OVERRIDE_KEY) || '').trim();
+    if (override) return override.replace(/\/+$/, '');
+  } catch {}
+  if (sameOriginStaticDetected || !isKnownDynamicServerHost()) {
+    return resolveRemoteBackendUrl();
   }
+  return '';
 }
 
-export function getConfiguredApiBaseUrl(): string {
-  return (
-    safeGetStorageItem('esp_api_base_url') ||
-    (import.meta as any).env?.VITE_API_BASE_URL ||
-    ''
-  )
-    .toString()
-    .trim()
-    .replace(/\/+$/, '');
+export function resolveWsBaseUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const envWs = String((import.meta as any)?.env?.VITE_WS_BASE_URL || '').trim();
+  if ((sameOriginStaticDetected || !isKnownDynamicServerHost()) && envWs && /^wss?:\/\//i.test(envWs)) {
+    return envWs.replace(/\/+$/, '');
+  }
+  const apiBase = resolveApiBaseUrl();
+  if (apiBase) {
+    return apiBase.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:').replace(/\/+$/, '');
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}`;
 }
 
-let API_BASE_URL = getConfiguredApiBaseUrl();
-
-let staticModeDetected =
-  typeof window !== 'undefined' &&
-  !API_BASE_URL &&
-  window.location.hostname.endsWith('.github.io');
-
-export function setConfiguredApiBaseUrl(url: string): string {
-  const cleaned = String(url || '').trim().replace(/\/+$/, '');
-  API_BASE_URL = cleaned;
-  if (typeof window !== 'undefined') {
-    try {
-      if (cleaned) {
-        window.localStorage.setItem('esp_api_base_url', cleaned);
-        staticModeDetected = false;
-      } else {
-        window.localStorage.removeItem('esp_api_base_url');
-        staticModeDetected = window.location.hostname.endsWith('.github.io');
-      }
-    } catch {
-      staticModeDetected = !cleaned && window.location.hostname.endsWith('.github.io');
-    }
-  }
-  return cleaned;
-}
-
-export async function testLiveApiConnection(url: string): Promise<{
-  ok: boolean;
-  usersCount?: number;
-  service?: string;
-  error?: string;
-}> {
-  const cleaned = String(url || '').trim().replace(/\/+$/, '');
-  if (!cleaned) return { ok: false, error: 'URL खाली है' };
-  try {
-    const controller = new AbortController();
-    const t = window.setTimeout(() => controller.abort(), 5000);
-    const res = await window.fetch(`${cleaned}/api/health`, { signal: controller.signal });
-    window.clearTimeout(t);
-    const ct = res.headers.get('content-type') || '';
-    if (!res.ok || !ct.includes('application/json')) {
-      return { ok: false, error: `HTTP ${res.status} (JSON API नहीं मिली)` };
-    }
-    const data = await res.json();
-    if (data?.ok) {
-      return { ok: true, usersCount: data.usersCount, service: data.service };
-    }
-    return { ok: false, error: 'Health check failed' };
-  } catch (err: any) {
-    return { ok: false, error: err?.message || 'कनेक्शन असफल (CORS या Offline)' };
-  }
+function rewriteApiInput(input: string, base: string): string {
+  if (!base || !input.startsWith('/')) return input;
+  return `${base}${input}`;
 }
 
 function makeJsonResponse(data: any, status = 200): Response {
@@ -139,25 +145,47 @@ function makeJsonResponse(data: any, status = 200): Response {
 }
 
 async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
-  if (staticModeDetected && !API_BASE_URL) {
-    return makeJsonResponse(handleStaticApiRequest(input, init));
-  }
-  const targetUrl = input.startsWith('/') && API_BASE_URL ? `${API_BASE_URL}${input}` : input;
-  try {
-    const res = await window.fetch(targetUrl, init);
-    const ct = res.headers.get('content-type') || '';
-    if ((res.status === 404 || res.status === 405 || !ct.includes('application/json')) && !ct.includes('application/json')) {
-      if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
-        staticModeDetected = true;
-        return makeJsonResponse(handleStaticApiRequest(input, init));
+  const remoteBase = resolveRemoteBackendUrl();
+  const shouldTrySameOriginFirst = !sameOriginStaticDetected && typeof window !== 'undefined';
+
+  if (shouldTrySameOriginFirst) {
+    try {
+      const res = await window.fetch(input, init);
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        return res;
+      }
+      if (res.status === 404 || res.status === 405 || !ct.includes('application/json')) {
+        sameOriginStaticDetected = true;
+      }
+    } catch {
+      if (!isKnownDynamicServerHost()) {
+        sameOriginStaticDetected = true;
       }
     }
-    return res;
-  } catch {
-    if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
-      staticModeDetected = true;
-      return makeJsonResponse(handleStaticApiRequest(input, init));
+  }
+
+  // Forward /api/* requests from playesp.github.io or any custom domain to the shared live backend
+  if (!remoteCloudOffline && remoteBase) {
+    try {
+      const targetUrl = rewriteApiInput(input, remoteBase);
+      const remoteRes = await window.fetch(targetUrl, {
+        ...init,
+        mode: 'cors',
+      });
+      const rct = remoteRes.headers.get('content-type') || '';
+      if (rct.includes('application/json')) {
+        return remoteRes;
+      }
+    } catch {
+      // Only use offline fallback if central backend is genuinely unreachable
     }
+  }
+
+  // Offline / Local emergency fallback (never triggered while shared server responds)
+  try {
+    return makeJsonResponse(handleStaticApiRequest(input, init));
+  } catch {
     throw new Error('Network error');
   }
 }
@@ -169,6 +197,53 @@ const SESSION_ADMIN_KEY = 'esp_admin_logged';
 const ADMIN_PASS_KEY = 'esp_admin_pass';
 const ADMIN_SESSION_TOKEN_KEY = 'esp_admin_session_token';
 const CLIENT_DEVICE_ID_KEY = 'esp_device_id';
+
+function readPendingRegQueue(): PendingRegistrationSync[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PENDING_REG_SYNC_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingRegQueue(list: PendingRegistrationSync[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!list.length) {
+      localStorage.removeItem(PENDING_REG_SYNC_KEY);
+    } else {
+      localStorage.setItem(PENDING_REG_SYNC_KEY, JSON.stringify(list.slice(0, 20)));
+    }
+  } catch {}
+}
+
+function upsertPendingRegSync(entry: PendingRegistrationSync) {
+  const queue = readPendingRegQueue();
+  const idx = queue.findIndex(item => item.id === entry.id);
+  if (idx >= 0) {
+    queue[idx] = entry;
+  } else {
+    queue.unshift(entry);
+  }
+  writePendingRegQueue(queue);
+}
+
+function removePendingRegSync(id: string) {
+  const queue = readPendingRegQueue().filter(item => item.id !== id);
+  writePendingRegQueue(queue);
+}
+
+function safeGetStorageItem(key: string): string {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) || '' : '';
+  } catch {
+    return '';
+  }
+}
 
 export function getOrCreateClientDeviceId(): string {
   if (typeof window === 'undefined') return 'dev-ssr';
@@ -194,15 +269,18 @@ function matchesBackupIdentifier(u: any, rawIdentifier: string): boolean {
   const clean = String(rawIdentifier || '').trim().toLowerCase();
   if (!clean) return false;
   const cleanNoSpaces = clean.replace(/\s+/g, '');
+  const cleanHandle = clean.replace(/^@+/, '').replace(/[^a-z0-9]/g, '');
   const inputDigits = normalizePhoneTail(clean);
   const uid = String(u.userId || '').trim().toLowerCase();
   const gid = String(u.gamingId || '').trim().toLowerCase();
+  const uname = String(u.username || '').trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const email = String(u.email || '').trim().toLowerCase();
   const phone = String(u.phone || '').trim().toLowerCase();
   const phoneDigits = normalizePhoneTail(phone);
 
   return (
     uid === clean ||
+    (uname !== '' && cleanHandle !== '' && uname === cleanHandle) ||
     (cleanNoSpaces.length >= 3 && uid.replace(/\s+/g, '') === cleanNoSpaces) ||
     (gid !== '' && (gid === clean || (cleanNoSpaces.length >= 3 && gid.replace(/\s+/g, '') === cleanNoSpaces))) ||
     (email !== '' && email === clean) ||
@@ -354,7 +432,8 @@ function shouldAdoptCloudUserSnapshot(localUser: UserProfile, cloudUser: any): b
       cloudUser.vipTier !== localUser.vipTier ||
       cloudUser.roomAddress !== localUser.roomAddress ||
       cloudUser.fullName !== localUser.fullName ||
-      cloudUser.swiAppLink !== localUser.swiAppLink
+      cloudUser.swiAppLink !== localUser.swiAppLink ||
+      (cloudUser.lastDailySpin || '') !== (localUser.lastDailySpin || '')
     );
   }
   return false;
@@ -480,7 +559,7 @@ export const api = {
       minWithdrawal: 50,
       defaultReferralCommissionRate: 0.40,
       blogReferenceUrl: 'https://emofi100.blogspot.com/2024/03/earning-service-platform-esp.html?m=1',
-      joiningFormUrl: 'https://docs.google.com/forms/d/e/1FAIpQLScqqyR1CDev8HEmpKaSzvRd1hcIERIIOP1qYWL1NaPV_9L-rg/viewform?usp=sf_link',
+      joiningFormUrl: '',
       bannerNotice: '🎉 Welcome to Earning System Platform (ESP)! Join starting at ₹10 & receive your Verified Member Digital ID Card!',
       welcomePopupEnabled: true,
     };
@@ -697,30 +776,70 @@ export const api = {
       throw new Error(serverDupCheck.message || 'यह मोबाइल नंबर, ईमेल या @username पहले से पंजीकृत है।');
     }
 
-    const res = await apiFetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const pendingSyncId =
+      formData?._pendingSyncId ||
+      `regsync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const pendingEntry: PendingRegistrationSync = {
+      id: pendingSyncId,
+      formData: {
         ...formData,
         preferredUserId: formData?.preferredUserId || reservedIds.userId,
         preferredGamingId: formData?.preferredGamingId || reservedIds.gamingId,
         preferredRoomAddress: formData?.preferredRoomAddress || reservedIds.roomAddress,
-        deviceInfo,
         registeredFromHost: formData?.registeredFromHost || currentHost,
-      }),
-    });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.message || 'Registration failed');
+      },
+      createdAt: new Date().toISOString(),
+      lastAttemptAt: new Date().toISOString(),
+      serverSynced: false,
+      cloudSynced: false,
+    };
+    upsertPendingRegSync(pendingEntry);
+
+    let data: any;
+    try {
+      const res = await apiFetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...pendingEntry.formData,
+          deviceInfo,
+        }),
+      });
+      data = await res.json();
+    } catch (netErr: any) {
+      upsertPendingRegSync({
+        ...pendingEntry,
+        lastAttemptAt: new Date().toISOString(),
+        errorMessage: netErr?.message || 'सर्वर से कनेक्ट नहीं हो सका',
+      });
+      throw netErr;
+    }
+
+    if (!data.success) {
+      // Remove pending entry if rejected due to validation / duplicate input (user must edit form)
+      if (!String(data.message || '').toLowerCase().includes('network')) {
+        removePendingRegSync(pendingSyncId);
+      }
+      throw new Error(data.message || 'Registration failed');
+    }
+
     if (data.user) {
+      const isServerOfflineBackup =
+        typeof data.sessionToken === 'string' && data.sessionToken.startsWith('esp_static_');
       const mergedUser = {
         ...data.user,
         password: formData.password || data.user.password,
         paymentScreenshot: formData.paymentScreenshot || data.user.paymentScreenshot || '',
         registeredFromHost: data.user.registeredFromHost || currentHost,
       };
+      pendingEntry.serverSynced = !isServerOfflineBackup;
+      pendingEntry.partialUser = mergedUser;
+      upsertPendingRegSync(pendingEntry);
+
       // Atomic Firestore Security Rules + Identity Locks check (throws DUPLICATE_CLOUD_IDENTITY if DB blocks dup)
       try {
-        await pushRegistrationToCloudBridge(mergedUser, currentHost);
+        const cloudOk = await pushRegistrationToCloudBridge(mergedUser, currentHost);
+        pendingEntry.cloudSynced = Boolean(cloudOk);
       } catch (cloudErr: any) {
         if (cloudErr?.code === 'DUPLICATE_CLOUD_IDENTITY') {
           await apiFetch('/api/auth/rollback-registration', {
@@ -729,9 +848,12 @@ export const api = {
             body: JSON.stringify({ userId: mergedUser.userId, sessionToken: data.sessionToken }),
           }).catch(() => {});
           removeUserFromLocalBackup(mergedUser.userId);
+          removePendingRegSync(pendingSyncId);
           this.setStoredUser(null);
           throw new Error(cloudErr.message || 'यह मोबाइल नंबर या ईमेल पहले से पंजीकृत है।');
         }
+        pendingEntry.cloudSynced = false;
+        pendingEntry.errorMessage = cloudErr?.message || 'Cloud sync incomplete';
       }
 
       saveUserToLocalBackup(mergedUser, formData.password);
@@ -760,6 +882,12 @@ export const api = {
         pushPublicSponsorToCloud(mergedUser).catch(() => false),
         ...(pendingReferral ? [pushReferralToCloud(pendingReferral).catch(() => false)] : []),
       ]);
+
+      if (pendingEntry.serverSynced && pendingEntry.cloudSynced) {
+        removePendingRegSync(pendingSyncId);
+      } else {
+        upsertPendingRegSync(pendingEntry);
+      }
     }
     return data;
   },
@@ -1209,11 +1337,11 @@ export const api = {
     return data;
   },
 
-  async updateUserStatus(userId: string, status: string, adminPassword: string) {
+  async updateUserStatus(userId: string, status: string, adminPassword: string, rejectionReason?: string) {
     const res = await apiFetch(`/api/admin/users/${userId}/status`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, adminPassword }),
+      body: JSON.stringify({ status, adminPassword, rejectionReason }),
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Failed to update user status');
@@ -1453,7 +1581,10 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Daily lucky spin failed');
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+    }
     return data;
   },
 
@@ -1556,7 +1687,7 @@ export const api = {
     giftIcon?: string,
     targetUserId?: string,
     quantity = 1,
-    extra?: { context?: 'voice_room' | 'family_chat' | 'profile'; roomId?: string; familyId?: string; pkSide?: 'red' | 'blue' }
+    extra?: { context?: 'voice_room' | 'family_chat' | 'profile'; roomId?: string; familyId?: string; pkSide?: 'red' | 'blue'; comboStreak?: number }
   ) {
     const res = await apiFetch('/api/game/send-gift', {
       method: 'POST',
@@ -1578,6 +1709,43 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Gift send failed');
     if (data.user) this.setStoredUser(data.user);
     return data;
+  },
+
+  async getMediaPlaylist(): Promise<{ success: boolean; tracks: import('../types/index.ts').MediaPlaylistTrack[] }> {
+    try {
+      const res = await apiFetch('/api/media/playlist');
+      return await res.json();
+    } catch {
+      return { success: false, tracks: [] };
+    }
+  },
+
+  async addMediaPlaylistTrack(payload: {
+    userId: string;
+    title: string;
+    artist: string;
+    hindiCategory?: string;
+    duration?: string;
+    genre?: 'party' | 'dhol' | 'lofi' | 'royal' | 'gaming' | 'acoustic';
+    bpm?: number;
+    sourceType: 'upload' | 'online_url';
+    audioUrl: string;
+  }) {
+    const res = await apiFetch('/api/media/playlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || 'Track upload failed');
+    return data;
+  },
+
+  async deleteMediaPlaylistTrack(trackId: string, userId: string) {
+    const res = await apiFetch(`/api/media/playlist/${encodeURIComponent(trackId)}?userId=${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+    return await res.json();
   },
 
   async getGiftHistory(userId: string): Promise<{
@@ -1926,6 +2094,33 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+    return await res.json();
+  },
+
+  async manageVoiceRoomAdmins(roomId: string, ownerUserId: string, targetUserId: string, action: 'promote' | 'demote') {
+    const res = await apiFetch(`/api/game/voice-rooms/${encodeURIComponent(roomId)}/admins`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerUserId, targetUserId, action }),
+    });
+    return await res.json();
+  },
+
+  async inviteVisitorToVoiceSeat(roomId: string, actorUserId: string, targetUserId: string, seatIndex?: number) {
+    const res = await apiFetch(`/api/game/voice-rooms/${encodeURIComponent(roomId)}/invite-to-seat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actorUserId, targetUserId, seatIndex }),
+    });
+    return await res.json();
+  },
+
+  async setVoiceRoomStageGame(roomId: string, userId: string, gameKey: string | null) {
+    const res = await apiFetch(`/api/game/voice-rooms/${encodeURIComponent(roomId)}/set-game`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, gameKey }),
     });
     return await res.json();
   },
@@ -3404,6 +3599,104 @@ export const api = {
       }),
     });
     return await res.json();
+  },
+
+  getUnsyncedLocalRegistrations(): PendingRegistrationSync[] {
+    const queue = readPendingRegQueue().filter(item => !item.serverSynced || !item.cloudSynced);
+    if (queue.length > 0) return queue;
+
+    // Also inspect local session / static backup for locally created registrations missing server sync
+    if (typeof window === 'undefined') return [];
+    const storedTok = this.getStoredSessionToken();
+    const storedUser = this.getStoredUser();
+    if (storedUser && storedUser.userId && storedTok && storedTok.startsWith('esp_static_')) {
+      return [
+        {
+          id: `local-session-${storedUser.userId}`,
+          formData: {
+            ...storedUser,
+            preferredUserId: storedUser.userId,
+            preferredGamingId: storedUser.gamingId,
+            preferredRoomAddress: storedUser.roomAddress,
+          },
+          createdAt: storedUser.createdAt || new Date().toISOString(),
+          serverSynced: false,
+          cloudSynced: false,
+          errorMessage: 'लोकल ब्राउज़र रजिस्ट्रेशन अभी लाइव सर्वर से सिंक नहीं हुआ है।',
+          partialUser: storedUser,
+        },
+      ];
+    }
+    return [];
+  },
+
+  dismissUnsyncedLocalRegistration(id: string) {
+    removePendingRegSync(id);
+  },
+
+  async retryUnsyncedLocalRegistration(entry: PendingRegistrationSync): Promise<{
+    success: boolean;
+    user?: UserProfile;
+    message?: string;
+  }> {
+    const deviceInfo = detectClientDevice();
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'web';
+    const candidateUser = entry.partialUser;
+    try {
+      if (candidateUser?.userId) {
+        const res = await apiFetch('/api/auth/restore-account', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            user: candidateUser,
+            password: entry.formData?.password || candidateUser.password,
+            deviceId: getOrCreateClientDeviceId(),
+            deviceInfo,
+            forceCloudMerge: true,
+          }),
+        });
+        const data = await res.json();
+        if (data?.success && data?.user) {
+          const isOfflineRes = typeof data.sessionToken === 'string' && data.sessionToken.startsWith('esp_static_');
+          const cloudOk = await pushRegistrationToCloudBridge(data.user, host).catch(() => false);
+          if (!isOfflineRes && cloudOk) {
+            removePendingRegSync(entry.id);
+            saveUserToLocalBackup(data.user, entry.formData?.password || data.user.password);
+            this.setStoredUser(data.user, data.sessionToken);
+            return { success: true, user: data.user, message: '✅ आपका अकाउंट सर्वर और क्लाउड पर सफलतापूर्वक सिंक हो गया!' };
+          }
+          upsertPendingRegSync({
+            ...entry,
+            serverSynced: !isOfflineRes,
+            cloudSynced: Boolean(cloudOk),
+            lastAttemptAt: new Date().toISOString(),
+            errorMessage: isOfflineRes ? 'सर्वर अभी ऑफ़लाइन है।' : 'क्लाउड सिंक अधूरा है।',
+          });
+          return { success: false, message: 'सिंक अधूरा रहा — कृपया इंटरनेट जांचकर दोबारा प्रयास करें।' };
+        }
+      }
+
+      // Otherwise retry full registration submission
+      const regRes = await this.register({
+        ...(entry.formData || {}),
+        _pendingSyncId: entry.id,
+      });
+      if (regRes?.success && regRes?.user) {
+        return {
+          success: true,
+          user: regRes.user,
+          message: '✅ आपका अधूरा रजिस्ट्रेशन सर्वर व क्लाउड पर पूरा सिंक हो गया!',
+        };
+      }
+      return { success: false, message: regRes?.message || 'सिंक विफल रहा' };
+    } catch (err: any) {
+      upsertPendingRegSync({
+        ...entry,
+        lastAttemptAt: new Date().toISOString(),
+        errorMessage: err?.message || 'सिंक प्रयास विफल',
+      });
+      return { success: false, message: err?.message || 'सर्वर सिंक में त्रुटि आई' };
+    }
   },
 };
 

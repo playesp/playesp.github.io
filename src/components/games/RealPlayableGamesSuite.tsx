@@ -1117,11 +1117,99 @@ export const LudoBoardEngine: React.FC<PlayableEngineProps> = ({
 /* ============================================================================
    6. GUESS MY DRAWING — Animated Canvas Sketch Recognition + Free Draw Studio
    ============================================================================ */
-const SKETCH_PUZZLES = [
-  { word: 'सूरज (Sun)', options: ['सूरज (Sun)', 'फूल (Flower)', 'घड़ी (Clock)', 'पहिया (Wheel)'], shape: 'sun' },
-  { word: 'घर (House)', options: ['कार (Car)', 'घर (House)', 'ताला (Lock)', 'नाव (Boat)'], shape: 'house' },
-  { word: 'पेड़ (Tree)', options: ['पहाड़ (Mountain)', 'छतरी (Umbrella)', 'पेड़ (Tree)', 'चाँद (Moon)'], shape: 'tree' },
+interface SketchPuzzle {
+  id: string;
+  word: string;
+  distractors: string[];
+  shape:
+    | 'sun'
+    | 'house'
+    | 'tree'
+    | 'star'
+    | 'heart'
+    | 'boat'
+    | 'crown'
+    | 'moon'
+    | 'umbrella'
+    | 'rocket'
+    | 'trophy'
+    | 'diamond';
+}
+
+const SKETCH_PUZZLES: SketchPuzzle[] = [
+  { id: 'sun', word: 'सूरज (Sun)', distractors: ['फूल (Flower)', 'घड़ी (Clock)', 'पहिया (Wheel)'], shape: 'sun' },
+  { id: 'house', word: 'घर (House)', distractors: ['कार (Car)', 'ताला (Lock)', 'नाव (Boat)'], shape: 'house' },
+  { id: 'tree', word: 'पेड़ (Tree)', distractors: ['पहाड़ (Mountain)', 'छतरी (Umbrella)', 'चाँद (Moon)'], shape: 'tree' },
+  { id: 'star', word: 'तारा (Star)', distractors: ['सूरज (Sun)', 'हीरा (Diamond)', 'ताज (Crown)'], shape: 'star' },
+  { id: 'heart', word: 'दिल (Heart)', distractors: ['सेब (Apple)', 'गुब्बारा (Balloon)', 'पत्ता (Leaf)'], shape: 'heart' },
+  { id: 'boat', word: 'नाव (Boat)', distractors: ['मछली (Fish)', 'जूता (Shoe)', 'घर (House)'], shape: 'boat' },
+  { id: 'crown', word: 'ताज (Crown)', distractors: ['कुर्सी (Chair)', 'पहाड़ (Mountain)', 'ट्रॉफी (Trophy)'], shape: 'crown' },
+  { id: 'moon', word: 'चाँद (Moon)', distractors: ['केला (Banana)', 'नाव (Boat)', 'चम्मच (Spoon)'], shape: 'moon' },
+  { id: 'umbrella', word: 'छतरी (Umbrella)', distractors: ['मशरूम (Mushroom)', 'पेड़ (Tree)', 'लैंप (Lamp)'], shape: 'umbrella' },
+  { id: 'rocket', word: 'रॉकेट (Rocket)', distractors: ['पेंसिल (Pencil)', 'तीर (Arrow)', 'बोतल (Bottle)'], shape: 'rocket' },
+  { id: 'trophy', word: 'ट्रॉफी (Trophy)', distractors: ['कप (Cup)', 'ताज (Crown)', 'फूलदान (Vase)'], shape: 'trophy' },
+  { id: 'diamond', word: 'हीरा (Diamond)', distractors: ['तारा (Star)', 'पतंग (Kite)', 'बर्फ (Ice)'], shape: 'diamond' },
 ];
+
+const DRAWING_DECK_STORAGE_KEY = 'esp_drawing_nonrepeat_deck_v1';
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function drawNextNonRepeatingBatch(count = 3): Array<{ puzzle: SketchPuzzle; options: string[] }> {
+  let deckIds: string[] = [];
+  let lastShownId = '';
+  try {
+    const raw = sessionStorage.getItem(DRAWING_DECK_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.deck)) deckIds = parsed.deck;
+      if (typeof parsed?.lastId === 'string') lastShownId = parsed.lastId;
+    }
+  } catch {
+    // ignore storage limits
+  }
+
+  const validSet = new Set(SKETCH_PUZZLES.map((p) => p.id));
+  deckIds = deckIds.filter((id) => validSet.has(id));
+
+  const picked: SketchPuzzle[] = [];
+  while (picked.length < count) {
+    if (deckIds.length === 0) {
+      let fresh = shuffleArray(SKETCH_PUZZLES.map((p) => p.id));
+      const avoidId = picked.length > 0 ? picked[picked.length - 1].id : lastShownId;
+      if (avoidId && fresh[0] === avoidId && fresh.length > 1) {
+        const swapIdx = 1 + Math.floor(Math.random() * (fresh.length - 1));
+        [fresh[0], fresh[swapIdx]] = [fresh[swapIdx], fresh[0]];
+      }
+      deckIds = fresh;
+    }
+    const nextId = deckIds.shift()!;
+    if (picked.some((p) => p.id === nextId)) continue;
+    const found = SKETCH_PUZZLES.find((p) => p.id === nextId);
+    if (found) picked.push(found);
+  }
+
+  try {
+    sessionStorage.setItem(
+      DRAWING_DECK_STORAGE_KEY,
+      JSON.stringify({ deck: deckIds, lastId: picked[picked.length - 1]?.id || '' })
+    );
+  } catch {
+    // ignore storage errors
+  }
+
+  return picked.map((puzzle) => ({
+    puzzle,
+    options: shuffleArray([puzzle.word, ...puzzle.distractors]),
+  }));
+}
 
 export const DrawingGuessEngine: React.FC<PlayableEngineProps> = ({
   onStartMatch,
@@ -1129,19 +1217,22 @@ export const DrawingGuessEngine: React.FC<PlayableEngineProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [started, setStarted] = useState(false);
+  const [roundBatch, setRoundBatch] = useState<Array<{ puzzle: SketchPuzzle; options: string[] }>>([]);
   const [puzzleIdx, setPuzzleIdx] = useState(0);
   const [score, setScore] = useState(0);
 
   const startRound = async () => {
     const ok = await onStartMatch();
     if (!ok) return;
+    const freshBatch = drawNextNonRepeatingBatch(3);
+    setRoundBatch(freshBatch);
     setPuzzleIdx(0);
     setScore(0);
     setStarted(true);
   };
 
   useEffect(() => {
-    if (!started || !canvasRef.current) return;
+    if (!started || !canvasRef.current || !roundBatch[puzzleIdx]) return;
     const ctx = canvasRef.current.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, 280, 170);
@@ -1149,7 +1240,8 @@ export const DrawingGuessEngine: React.FC<PlayableEngineProps> = ({
     ctx.fillRect(0, 0, 280, 170);
     ctx.lineWidth = 4;
     ctx.lineCap = 'round';
-    const shape = SKETCH_PUZZLES[puzzleIdx].shape;
+    ctx.lineJoin = 'round';
+    const shape = roundBatch[puzzleIdx].puzzle.shape;
 
     if (shape === 'sun') {
       ctx.strokeStyle = '#f59e0b';
@@ -1167,31 +1259,173 @@ export const DrawingGuessEngine: React.FC<PlayableEngineProps> = ({
       }
     } else if (shape === 'house') {
       ctx.strokeStyle = '#dc2626';
+      ctx.fillStyle = '#fecaca';
       ctx.beginPath();
       ctx.moveTo(85, 80);
       ctx.lineTo(140, 32);
       ctx.lineTo(195, 80);
       ctx.closePath();
+      ctx.fill();
       ctx.stroke();
       ctx.strokeStyle = '#2563eb';
       ctx.strokeRect(98, 80, 84, 65);
       ctx.strokeRect(128, 108, 24, 37);
-    } else {
-      ctx.strokeStyle = '#78350f';
+    } else if (shape === 'tree') {
       ctx.fillStyle = '#92400e';
       ctx.fillRect(130, 95, 20, 52);
       ctx.fillStyle = '#22c55e';
+      ctx.strokeStyle = '#15803d';
       ctx.beginPath();
-      ctx.arc(140, 72, 36, 0, Math.PI * 2);
+      ctx.arc(140, 70, 38, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'star') {
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#d97706';
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? 48 : 20;
+        const angle = (i * Math.PI) / 5 - Math.PI / 2;
+        const x = 140 + Math.cos(angle) * r;
+        const y = 88 + Math.sin(angle) * r;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'heart') {
+      ctx.fillStyle = '#f43f5e';
+      ctx.strokeStyle = '#be123c';
+      ctx.beginPath();
+      ctx.moveTo(140, 134);
+      ctx.bezierCurveTo(85, 100, 82, 46, 118, 42);
+      ctx.bezierCurveTo(132, 40, 140, 55, 140, 62);
+      ctx.bezierCurveTo(140, 55, 148, 40, 162, 42);
+      ctx.bezierCurveTo(198, 46, 195, 100, 140, 134);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'boat') {
+      ctx.fillStyle = '#b45309';
+      ctx.strokeStyle = '#78350f';
+      ctx.beginPath();
+      ctx.moveTo(78, 105);
+      ctx.lineTo(202, 105);
+      ctx.lineTo(180, 135);
+      ctx.lineTo(100, 135);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(140, 105);
+      ctx.lineTo(140, 38);
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(140, 42);
+      ctx.lineTo(186, 94);
+      ctx.lineTo(140, 94);
+      ctx.closePath();
+      ctx.fill();
+    } else if (shape === 'crown') {
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#b45309';
+      ctx.beginPath();
+      ctx.moveTo(84, 124);
+      ctx.lineTo(78, 56);
+      ctx.lineTo(114, 90);
+      ctx.lineTo(140, 42);
+      ctx.lineTo(166, 90);
+      ctx.lineTo(202, 56);
+      ctx.lineTo(196, 124);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'moon') {
+      ctx.fillStyle = '#fef08a';
+      ctx.strokeStyle = '#ca8a04';
+      ctx.beginPath();
+      ctx.arc(146, 86, 42, 0.45 * Math.PI, 1.55 * Math.PI, false);
+      ctx.arc(165, 86, 33, 1.48 * Math.PI, 0.52 * Math.PI, true);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (shape === 'umbrella') {
+      ctx.fillStyle = '#ec4899';
+      ctx.strokeStyle = '#9d174d';
+      ctx.beginPath();
+      ctx.arc(140, 88, 52, Math.PI, 0, false);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(140, 88);
+      ctx.lineTo(140, 136);
+      ctx.arc(130, 136, 10, 0, Math.PI, false);
+      ctx.stroke();
+    } else if (shape === 'rocket') {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.strokeStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.moveTo(140, 26);
+      ctx.quadraticCurveTo(172, 65, 162, 118);
+      ctx.lineTo(118, 118);
+      ctx.quadraticCurveTo(108, 65, 140, 26);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.moveTo(118, 95);
+      ctx.lineTo(94, 124);
+      ctx.lineTo(118, 118);
+      ctx.moveTo(162, 95);
+      ctx.lineTo(186, 124);
+      ctx.lineTo(162, 118);
+      ctx.fill();
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.arc(140, 74, 10, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (shape === 'trophy') {
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#b45309';
+      ctx.beginPath();
+      ctx.moveTo(106, 40);
+      ctx.lineTo(174, 40);
+      ctx.quadraticCurveTo(172, 98, 140, 104);
+      ctx.quadraticCurveTo(108, 98, 106, 40);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillRect(134, 104, 12, 24);
+      ctx.fillRect(114, 128, 52, 14);
+      ctx.strokeRect(114, 128, 52, 14);
+    } else {
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#0369a1';
+      ctx.beginPath();
+      ctx.moveTo(140, 32);
+      ctx.lineTo(192, 74);
+      ctx.lineTo(140, 140);
+      ctx.lineTo(88, 74);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(88, 74);
+      ctx.lineTo(192, 74);
+      ctx.stroke();
     }
-  }, [started, puzzleIdx]);
+  }, [started, puzzleIdx, roundBatch]);
 
   const handleGuess = (opt: string) => {
-    const p = SKETCH_PUZZLES[puzzleIdx];
-    const nextScore = score + (opt === p.word ? 50 : 0);
+    const entry = roundBatch[puzzleIdx];
+    if (!entry) return;
+    const nextScore = score + (opt === entry.puzzle.word ? 50 : 0);
     setScore(nextScore);
-    if (puzzleIdx + 1 >= SKETCH_PUZZLES.length) {
+    if (puzzleIdx + 1 >= roundBatch.length) {
       setStarted(false);
       onFinishMatch(nextScore >= 100 ? 'win' : 'loss', nextScore, `✏️ आपने ${nextScore}/150 स्कोर के साथ Guess My Drawing पूरा किया!`);
       return;
@@ -1199,23 +1433,23 @@ export const DrawingGuessEngine: React.FC<PlayableEngineProps> = ({
     setPuzzleIdx((x) => x + 1);
   };
 
-  if (!started) {
+  if (!started || roundBatch.length === 0) {
     return (
       <button
         type="button"
         onClick={startRound}
         className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm cursor-pointer shadow"
       >
-        ✏️ Start Guess My Drawing Challenge
+        ✏️ Start Guess My Drawing (Fresh Non-Repeating Sketch)
       </button>
     );
   }
 
-  const cur = SKETCH_PUZZLES[puzzleIdx];
+  const cur = roundBatch[puzzleIdx];
   return (
     <div className="w-full flex flex-col items-center space-y-2.5">
       <div className="text-xs font-black text-emerald-900">
-        चित्र #{puzzleIdx + 1}/3 · स्कोर: {score}
+        चित्र #{puzzleIdx + 1}/{roundBatch.length} · स्कोर: {score}
       </div>
       <canvas ref={canvasRef} width={280} height={170} className="rounded-xl border-2 border-emerald-400" />
       <div className="grid grid-cols-2 gap-2 w-full">

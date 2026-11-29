@@ -98,7 +98,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
 
   const referralUrl = typeof window !== 'undefined' 
     ? `${window.location.origin}/?ref=${user.userId}`
-    : `https://ioisplatform.github.io/?ref=${user.userId}`;
+    : `https://playesp.github.io/?ref=${user.userId}`;
 
   // Always generate genuine QR code for the user's referral link
   useEffect(() => {
@@ -134,7 +134,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
       `✅ *Official Status:* Verified ESP Member\n\n` +
       `👇 मेरे डायरेक्ट रेफरल लिंक से अभी जुड़ें और प्रतिदिन ₹500 - ₹2,000 कमाएं:\n` +
       `${referralUrl}\n\n` +
-      `🌐 ऑफिशियल पोर्टल: https://ioisplatform.github.io/\n` +
+      `🌐 ऑफिशियल पोर्टल: https://playesp.github.io/\n` +
       `📧 सपोर्ट ईमेल: ${settings?.supportEmail || 'ioisplatform@gmail.com'}`
     );
     return `https://api.whatsapp.com/send?text=${text}`;
@@ -320,7 +320,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
           ctx.fillText('SCAN TO JOIN & VERIFY', width - 138, 338);
           ctx.fillStyle = '#38bdf8';
           ctx.font = '10px monospace';
-          ctx.fillText('https://ioisplatform.github.io/', width - 138, 355);
+          ctx.fillText('https://playesp.github.io/', width - 138, 355);
           ctx.textAlign = 'left';
 
           // Bottom Bar & Signatory
@@ -336,7 +336,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
           ctx.fillText('OFFICIAL PORTAL:', 36, 452);
           ctx.fillStyle = '#34d399';
           ctx.font = 'bold 14px monospace';
-          ctx.fillText('https://ioisplatform.github.io/', 160, 452);
+          ctx.fillText('https://playesp.github.io/', 160, 452);
 
           ctx.fillStyle = '#94a3b8';
           ctx.font = '10px system-ui, sans-serif';
@@ -649,12 +649,12 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
               <div className="bg-white/5 p-2 rounded-xl border border-white/10">
                 <span className="text-slate-400 block font-bold">OFFICIAL PORTAL</span>
                 <a
-                  href="https://ioisplatform.github.io/"
+                  href="https://playesp.github.io/"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-cyan-300 hover:text-cyan-200 underline font-mono block mt-0.5 truncate"
                 >
-                  ioisplatform.github.io
+                  playesp.github.io
                 </a>
                 <span className="text-slate-400 block mt-1">Email: {settings?.supportEmail || 'ioisplatform@gmail.com'}</span>
               </div>

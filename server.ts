@@ -1,7 +1,9 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { attachLiveRealtimeEngine } from './server/liveRealtimeEngine.ts';
 import type { 
   UserProfile, 
   ServiceItem, 
@@ -36,6 +38,8 @@ import type {
   EspFamily,
   GiftHistoryRecord,
   PkBattleState,
+  LiveChannelChatMessage,
+  MediaPlaylistTrack,
 } from './src/types/index.ts';
 import {
   FRAME_CATALOG,
@@ -184,6 +188,15 @@ interface Database {
     lockedSeats?: number[];
     followers?: string[];
     roomCharms?: number;
+    roomLevel?: number;
+    adminUserIds?: string[];
+    maxAdminSlots?: number;
+    activeStageGame?: {
+      gameKey: string;
+      startedByUserId: string;
+      startedByName: string;
+      startedAt: string;
+    } | null;
     createdAt: string;
     isPrivate?: boolean;
     passcode?: string;
@@ -219,6 +232,8 @@ interface Database {
     timestamp: string;
     createdAt: string;
   }>;
+  publicLoungeChat?: LiveChannelChatMessage[];
+  customPlaylistTracks?: MediaPlaylistTrack[];
   adminMasterKey: string;
   adminSessions?: AdminSession[];
   terminatedAdminTokens?: string[];
@@ -403,7 +418,7 @@ const DEFAULT_SETTINGS: PlatformSettings = {
   minWithdrawal: 50,
   defaultReferralCommissionRate: 0.40,
   blogReferenceUrl: 'https://emofi100.blogspot.com/2024/03/earning-service-platform-esp.html?m=1',
-  joiningFormUrl: 'https://docs.google.com/forms/d/e/1FAIpQLScqqyR1CDev8HEmpKaSzvRd1hcIERIIOP1qYWL1NaPV_9L-rg/viewform?usp=sf_link',
+  joiningFormUrl: '',
   bannerNotice: '🎉 Welcome to Earning System Platform (ESP)! Join starting at ₹10 & receive your Verified Member Digital ID Card!',
   homeSliderPhotos: [],
   swiSpecialAppLink: '',
@@ -962,7 +977,10 @@ function loadDatabase(): Database {
       const content = fs.readFileSync(DB_FILE, 'utf-8');
       const data = JSON.parse(content);
       data.services = DEFAULT_SERVICES;
-      if (!data.adminMasterKey) data.adminMasterKey = 'ESP_Admin_9988#Secure';
+      const envAdminPass = process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH';
+      if (!data.adminMasterKey || data.adminMasterKey === 'ESP_Admin_9988#Secure') {
+        data.adminMasterKey = envAdminPass;
+      }
       if (!data.moments || !Array.isArray(data.moments)) data.moments = DEFAULT_MOMENTS;
       if (!data.chatRooms || !Array.isArray(data.chatRooms)) data.chatRooms = DEFAULT_CHAT_ROOMS;
       if (!data.chatMessages || !Array.isArray(data.chatMessages)) data.chatMessages = DEFAULT_CHAT_MESSAGES;
@@ -1021,7 +1039,7 @@ function loadDatabase(): Database {
   const initialDb: Database = {
     settings: DEFAULT_SETTINGS,
     services: DEFAULT_SERVICES,
-    adminMasterKey: 'ESP_Admin_9988#Secure',
+    adminMasterKey: process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH',
     users: [
       normalizeUserRecord({
         id: 'usr-admin',
@@ -1481,7 +1499,8 @@ function generateUniqueDefaultUsername(
 
 function verifyAdmin(pass: string | undefined): boolean {
   if (!pass) return false;
-  return pass === db.adminMasterKey || pass === 'admin123' || pass === 'ESP@Admin2026';
+  const envKey = process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH';
+  return pass === envKey || pass === 'RAINAKSH' || pass === db.adminMasterKey;
 }
 
 function maskString(val: string, type: 'phone' | 'email' | 'address'): string {
@@ -2551,6 +2570,12 @@ app.post('/api/auth/restore-account', (req, res) => {
           if (backupUser.status === 'active' || backupUser.status === 'pending' || backupUser.status === 'rejected') {
             existing.status = backupUser.status;
           }
+          if (backupUser.rejectionReason !== undefined) {
+            (existing as any).rejectionReason = String(backupUser.rejectionReason || '');
+          }
+          if (backupUser.rejectedAt !== undefined) {
+            (existing as any).rejectedAt = String(backupUser.rejectedAt || '');
+          }
           if (typeof backupUser.balance === 'number' && Number.isFinite(backupUser.balance)) existing.balance = Math.max(0, backupUser.balance);
           if (typeof backupUser.coins === 'number' && Number.isFinite(backupUser.coins)) existing.coins = Math.max(0, backupUser.coins);
           if (typeof backupUser.totalEarnings === 'number' && Number.isFinite(backupUser.totalEarnings)) existing.totalEarnings = Math.max(0, backupUser.totalEarnings);
@@ -2583,6 +2608,7 @@ app.post('/api/auth/restore-account', (req, res) => {
           if (isTrustedVaultPasswordUpdate || (req.body?.updatePasswordFromVault && backupUser.password)) {
             existing.password = String(backupUser.password).trim();
           }
+          if (backupUser.lastDailySpin !== undefined) existing.lastDailySpin = String(backupUser.lastDailySpin || '');
           if (backupUser.workspaceState && typeof backupUser.workspaceState === 'object') {
             existing.workspaceState = backupUser.workspaceState;
           }
@@ -3797,6 +3823,14 @@ app.post('/api/admin/import-cloud-users', (req, res) => {
           existingUser.verifiedAt = String(raw.verifiedAt);
           touched = true;
         }
+        if (raw.rejectionReason !== undefined && raw.rejectionReason !== (existingUser as any).rejectionReason) {
+          (existingUser as any).rejectionReason = String(raw.rejectionReason || '');
+          touched = true;
+        }
+        if (raw.rejectedAt !== undefined && raw.rejectedAt !== (existingUser as any).rejectedAt) {
+          (existingUser as any).rejectedAt = String(raw.rejectedAt || '');
+          touched = true;
+        }
         (existingUser as any).updatedAt = String(raw.updatedAt || new Date().toISOString());
       }
       if (raw.workspaceState && typeof raw.workspaceState === 'object') {
@@ -4045,7 +4079,7 @@ app.get('/api/admin/user/:userId/full-audit', (req, res) => {
 // Admin Approve or Reject User
 app.post('/api/admin/users/:userId/status', (req, res) => {
   const { userId } = req.params;
-  const { status, adminPassword } = req.body;
+  const { status, adminPassword, rejectionReason } = req.body;
   if (!verifyAdmin(adminPassword)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
@@ -4060,6 +4094,8 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
 
   if (status === 'active') {
     user.verifiedAt = new Date().toISOString();
+    (user as any).rejectionReason = '';
+    (user as any).rejectedAt = '';
 
     // Auto-attach global SWI 3.3% app link if admin configured default link and user is on SWI
     if (user.chosenServiceCode === 'SWI' && !user.swiAppLink && db.settings.swiSpecialAppLink) {
@@ -4160,11 +4196,19 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
       type: 'system',
     });
   } else if (status === 'rejected') {
+    const cleanReason = String(
+      rejectionReason ||
+        'आपके द्वारा अपलोड किया गया पेमेंट UTR / स्क्रीनशॉट सत्यापित नहीं हो सका। कृपया सही विवरण के साथ एडमिन से संपर्क करें।'
+    )
+      .trim()
+      .slice(0, 500);
+    (user as any).rejectionReason = cleanReason;
+    (user as any).rejectedAt = new Date().toISOString();
     db.notifications.push({
       id: `notif-${Date.now()}-user-rej`,
       userId: user.userId,
-      title: '❌ Registration Proof Rejected',
-      message: `Your registration could not be verified. Please check your UTR number or contact WhatsApp support +91 ${db.settings.whatsappNumber}.`,
+      title: '❌ Registration Rejected (अस्वीकृत कारण देखें)',
+      message: `कारण: ${cleanReason} | सहायता के लिए WhatsApp +91 ${db.settings.whatsappNumber} पर संपर्क करें।`,
       date: new Date().toISOString(),
       read: false,
       type: 'system',
@@ -5320,7 +5364,7 @@ app.post('/api/game/claim-win', (req, res) => {
   });
 });
 
-// Daily Lucky Spin (Once every 24 hours, strict 50 coins real fee, server-authoritative roll)
+// Daily Lucky Spin (Free once every 24 hours, random coin reward + Coin Ledger entry)
 app.post('/api/game/daily-lucky-spin', (req, res) => {
   const { userId } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
@@ -5329,47 +5373,36 @@ app.post('/api/game/daily-lucky-spin', (req, res) => {
   }
 
   const now = Date.now();
+  const cooldownMs = 24 * 60 * 60 * 1000;
   if (user.lastDailySpin) {
     const lastSpinTime = new Date(user.lastDailySpin).getTime();
-    const elapsed = now - lastSpinTime;
-    const cooldownMs = 24 * 60 * 60 * 1000;
-    if (elapsed < cooldownMs) {
-      const remainingMs = cooldownMs - elapsed;
-      const hours = Math.floor(remainingMs / (1000 * 60 * 60));
-      const mins = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
-      return res.status(400).json({
-        success: false,
-        cooldownActive: true,
-        remainingMs,
-        message: `अगला स्पिन ${hours} घंटे ${mins} मिनट बाद उपलब्ध होगा। (24 घंटे में सिर्फ 1 बार)`,
-      });
+    if (!Number.isNaN(lastSpinTime)) {
+      const elapsed = now - lastSpinTime;
+      if (elapsed < cooldownMs) {
+        const remainingMs = cooldownMs - elapsed;
+        const hours = Math.floor(remainingMs / (1000 * 60 * 60));
+        const mins = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+        return res.status(400).json({
+          success: false,
+          cooldownActive: true,
+          remainingMs,
+          message: `अगला स्पिन ${hours} घंटे ${mins} मिनट बाद उपलब्ध होगा। (24 घंटे में 1 बार)`,
+        });
+      }
     }
   }
 
-  const SPIN_COST = 50;
-  const balanceBefore = user.coins || 0;
-  if (balanceBefore < SPIN_COST) {
-    return res.status(400).json({
-      success: false,
-      code: 'INSUFFICIENT_COINS',
-      requiredCoins: SPIN_COST,
-      currentCoins: balanceBefore,
-      message: `स्पिन करने के लिए ${SPIN_COST} कॉइन्स आवश्यक हैं। आपके पास केवल ${balanceBefore} कॉइन्स हैं। कृपया कॉइन्स खरीदें या टास्क पूरे करें।`,
-    });
-  }
-
-  user.coins = balanceBefore - SPIN_COST;
-  user.totalCoinsSpent = (user.totalCoinsSpent || 0) + SPIN_COST;
+  const balanceBefore = Number(user.coins || 0);
 
   const SECTORS = [
-    { id: 0, title: '100 Coins', label: '🪙 +100 Coins', type: 'coins', value: 100, charms: 0, xp: 20, weight: 0.25 },
-    { id: 1, title: '50 Charms', label: '✨ +50 Charms', type: 'charms', value: 0, charms: 50, xp: 30, weight: 0.20 },
-    { id: 2, title: '150 XP', label: '⚡ +150 XP', type: 'xp', value: 0, charms: 10, xp: 150, weight: 0.18 },
-    { id: 3, title: '300 Coins Jackpot', label: '👑 +300 Coins', type: 'coins', value: 300, charms: 50, xp: 100, weight: 0.04 },
-    { id: 4, title: 'Lucky Combo', label: '💎 50c + 25 Charms', type: 'combo', value: 50, charms: 25, xp: 25, weight: 0.14 },
-    { id: 5, title: '250 XP Surge', label: '⚡ +250 XP', type: 'xp', value: 0, charms: 15, xp: 250, weight: 0.11 },
-    { id: 6, title: '500 Coins Super Jackpot', label: '🌟 +500 Coins', type: 'coins', value: 500, charms: 100, xp: 200, weight: 0.02 },
-    { id: 7, title: 'Mystery Box', label: '🎁 80c + 30 Charms', type: 'combo', value: 80, charms: 30, xp: 50, weight: 0.06 },
+    { id: 0, title: '10 Coins', label: '🪙 +10 Coins', type: 'coins', value: 10, charms: 5, xp: 15, weight: 0.22 },
+    { id: 1, title: '25 Coins', label: '💰 +25 Coins', type: 'coins', value: 25, charms: 10, xp: 20, weight: 0.20 },
+    { id: 2, title: '50 Coins', label: '✨ +50 Coins', type: 'coins', value: 50, charms: 15, xp: 30, weight: 0.15 },
+    { id: 3, title: '100 Coins', label: '👑 +100 Coins', type: 'coins', value: 100, charms: 30, xp: 50, weight: 0.08 },
+    { id: 4, title: '15 Coins', label: '💎 +15 Coins', type: 'coins', value: 15, charms: 8, xp: 20, weight: 0.18 },
+    { id: 5, title: '40 Coins', label: '⚡ +40 Coins', type: 'coins', value: 40, charms: 15, xp: 25, weight: 0.10 },
+    { id: 6, title: '200 Jackpot', label: '🌟 +200 Coins', type: 'coins', value: 200, charms: 50, xp: 100, weight: 0.02 },
+    { id: 7, title: '75 Coins', label: '🎁 +75 Coins', type: 'coins', value: 75, charms: 20, xp: 40, weight: 0.05 },
   ];
 
   let r = Math.random();
@@ -5382,38 +5415,42 @@ app.post('/api/game/daily-lucky-spin', (req, res) => {
     }
   }
   const reward = SECTORS[sectorIndex];
+  const coinsWon = reward.value;
+  const nowIso = new Date(now).toISOString();
 
-  user.coins = (user.coins || 0) + (reward.value || 0);
+  user.coins = balanceBefore + coinsWon;
+  user.totalCoinsWon = (user.totalCoinsWon || 0) + coinsWon;
   user.charms = (user.charms || 0) + (reward.charms || 0);
   user.gameXp = (user.gameXp || 0) + (reward.xp || 0);
   user.gameLevel = calculateLevelFromXp(user.gameXp);
-  user.lastDailySpin = new Date().toISOString();
+  user.lastDailySpin = nowIso;
+  (user as any).updatedAt = nowIso;
   incrementUserTaskProgress(user, 'game_played', 1);
 
-  const net = (reward.value || 0) - SPIN_COST;
-  if (net !== 0) {
-    logCoinTransaction(db, user, {
-      type: net >= 0 ? 'credit' : 'debit',
-      category: 'fortune_spin',
-      categoryLabel: 'डेली फॉर्च्यून स्पिन',
-      amount: Math.abs(net),
-      balanceBefore,
-      balanceAfter: user.coins,
-      description: `डेली स्पिन (शुल्क ${SPIN_COST} Coins) -> जीता ${reward.label}`,
-    });
-  }
+  logCoinTransaction(db, user, {
+    type: 'credit',
+    category: 'fortune_spin',
+    categoryLabel: 'डेली लकी स्पिन',
+    amount: coinsWon,
+    balanceBefore,
+    balanceAfter: user.coins,
+    description: `डेली लकी स्पिन रिवॉर्ड -> +${coinsWon} Coins (${reward.title})`,
+  });
+  const latestTransaction = db.coinTransactions?.[0] || null;
 
   saveDatabase(db);
   res.json({
     success: true,
-    message: `स्पिन पूरा! आपको मिला: ${reward.label}! 🎉`,
+    message: `बधाई हो! डेली लकी स्पिन से आपको +${coinsWon} Coins मिले! 🎉`,
     reward,
     sectorIndex,
+    coinsWon,
     coins: user.coins,
     charms: user.charms,
     gameXp: user.gameXp,
     gameLevel: user.gameLevel,
     lastDailySpin: user.lastDailySpin,
+    transaction: latestTransaction,
     user,
   });
 });
@@ -5859,6 +5896,7 @@ app.post('/api/game/send-gift', (req, res) => {
     roomId,
     familyId,
     pkSide,
+    comboStreak,
   } = req.body;
   const sender = db.users.find(u => u.userId === senderId || u.id === senderId);
   if (!sender) {
@@ -5867,6 +5905,7 @@ app.post('/api/game/send-gift', (req, res) => {
 
   const cost = Math.max(1, Math.round(Number(coinCost) || 10));
   const qty = Math.max(1, Math.round(Number(quantity) || 1));
+  const streak = Math.max(1, Math.round(Number(comboStreak) || 1));
   const balanceBefore = sender.coins || 0;
   if (balanceBefore < cost) {
     return res.status(400).json({
@@ -5880,6 +5919,27 @@ app.post('/api/game/send-gift', (req, res) => {
 
   const charmsVal = Math.max(1, Math.round(Number(charmValue) || cost));
   sender.coins = balanceBefore - cost;
+
+  // Gift Combo Coin Cashback Return (for multi-gift combo x10+ or rapid combo streak x2+)
+  let cashbackCoins = 0;
+  let cashbackRate = 0;
+  if (qty >= 10 || streak >= 2) {
+    if (qty >= 520 || streak >= 6) cashbackRate = 0.15;
+    else if (qty >= 99 || streak >= 4) cashbackRate = 0.12;
+    else if (qty >= 66 || streak >= 3) cashbackRate = 0.10;
+    else cashbackRate = 0.08;
+
+    const rawReturn = Math.max(1, Math.floor(cost * cashbackRate));
+    cashbackCoins = cost > 1 ? Math.min(cost - 1, rawReturn) : 0;
+    if (cashbackCoins > 0) {
+      sender.coins += cashbackCoins;
+    }
+  }
+  const cashbackMessage =
+    cashbackCoins > 0
+      ? `🎁 Combo Coin Return! आपको x${Math.max(qty, streak)} कॉम्बो बोनस से +${cashbackCoins} Coins वापस मिले!`
+      : '';
+
   sender.totalCoinsSpent = (sender.totalCoinsSpent || 0) + cost;
   sender.charms = (sender.charms || 0) + Math.round(charmsVal * 0.2);
   sender.gameXp = (sender.gameXp || 0) + Math.max(10, Math.round(cost * 0.5));
@@ -5991,7 +6051,7 @@ app.post('/api/game/send-gift', (req, res) => {
         senderRoll: sender.userId,
         senderAvatar: sender.avatar,
         isGift: true,
-        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || 'Stage'} को ${qty}x ${canonicalName} भेजा! (+${effectiveCharms} Charms ✨)`,
+        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || 'Stage'} को ${qty}x ${canonicalName} भेजा! (+${effectiveCharms} Charms ✨)${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
       updatedRoomSummary = buildRoomDetailPayload(room, sender.userId);
@@ -6011,7 +6071,7 @@ app.post('/api/game/send-gift', (req, res) => {
         senderName: sender.fullName,
         senderAvatar: sender.avatar,
         senderRole: (fam.members.find(m => m.userId === sender.userId)?.role) || 'Member',
-        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || fam.name} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Family Charms)`,
+        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || fam.name} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Family Charms)${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
         isGift: true,
         giftId: gKey,
         giftName: canonicalName,
@@ -6031,9 +6091,21 @@ app.post('/api/game/send-gift', (req, res) => {
     categoryLabel: giftCtx === 'family_chat' ? 'फैमिली गिफ्ट भेंट' : 'रूम गिफ्ट भेंट',
     amount: cost,
     balanceBefore,
-    balanceAfter: sender.coins,
+    balanceAfter: balanceBefore - cost,
     description: `${recipient?.fullName || targetName || 'रूम स्टेज'} को ${qty}x ${canonicalName} भेंट किया (-${cost} कॉइन्स)`,
   });
+
+  if (cashbackCoins > 0) {
+    logCoinTransaction(db, sender, {
+      type: 'credit',
+      category: 'daily_task',
+      categoryLabel: 'गिफ्ट कॉम्बो कॉइन रिटर्न',
+      amount: cashbackCoins,
+      balanceBefore: balanceBefore - cost,
+      balanceAfter: sender.coins,
+      description: `🎁 ${qty}x ${canonicalName} (Combo x${Math.max(qty, streak)}) पर +${cashbackCoins} Coins Return`,
+    });
+  }
 
   db.chatMessages.push({
     id: `gift-${Date.now()}`,
@@ -6042,14 +6114,18 @@ app.post('/api/game/send-gift', (req, res) => {
     senderName: sender.fullName,
     senderRollNumber: sender.userId,
     senderAvatar: sender.avatar,
-    text: `🎁 [गिफ्ट भेजा] ${sender.fullName} ने ${recipient?.fullName || targetName || 'रूम स्टेज'} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Charms ✨)`,
+    text: `🎁 [गिफ्ट भेजा] ${sender.fullName} ने ${recipient?.fullName || targetName || 'रूम स्टेज'} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Charms ✨)${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
     createdAt: nowIso,
   });
 
   saveDatabase(db);
   res.json({
     success: true,
-    message: `${qty}x ${canonicalName} सफलतापूर्वक भेजा गया! ✨`,
+    message: cashbackMessage
+      ? `${qty}x ${canonicalName} भेजा गया! ${cashbackMessage}`
+      : `${qty}x ${canonicalName} सफलतापूर्वक भेजा गया! ✨`,
+    cashbackCoins,
+    cashbackMessage,
     coins: sender.coins,
     charms: sender.charms,
     gameXp: sender.gameXp,
@@ -6088,6 +6164,79 @@ app.get('/api/game/gift-history/:userId', (req, res) => {
     totalSentCoins: sent.reduce((s, x) => s + (x.coinCost || 0), 0),
     totalReceivedCharms: received.reduce((s, x) => s + (x.charmValue || 0), 0),
   });
+});
+
+// ==============================================================
+// SONG PLAYLIST ADD, UPLOAD & ONLINE LISTING API
+// ==============================================================
+
+app.get('/api/media/playlist', (_req, res) => {
+  const tracks = Array.isArray(db.customPlaylistTracks) ? db.customPlaylistTracks : [];
+  res.json({ success: true, tracks });
+});
+
+app.post('/api/media/playlist', (req, res) => {
+  const { userId, title, artist, hindiCategory, duration, genre, bpm, sourceType, audioUrl } = req.body || {};
+  const user = userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined;
+  const cleanTitle = String(title || '').trim();
+  const cleanUrl = String(audioUrl || '').trim();
+  if (!cleanTitle || !cleanUrl) {
+    return res.status(400).json({ success: false, message: 'गाने का नाम (Title) और ऑडियो फ़ाइल या ऑनलाइन URL जरूरी है।' });
+  }
+  const isDataAudio = /^data:audio\/[a-z0-9.+-]+;base64,/i.test(cleanUrl);
+  const isHttpAudio = /^https?:\/\/.+/i.test(cleanUrl);
+  if (!isDataAudio && !isHttpAudio) {
+    return res.status(400).json({ success: false, message: 'केवल सुरक्षित ऑडियो फ़ाइल या http/https ऑडियो लिंक ही स्वीकार्य है।' });
+  }
+  if (cleanUrl.length > 9_000_000) {
+    return res.status(400).json({ success: false, message: 'अपलोड की गई ऑडियो फ़ाइल 6MB से छोटी होनी चाहिए।' });
+  }
+
+  const allowedGenres = new Set(['party', 'dhol', 'lofi', 'royal', 'gaming', 'acoustic']);
+  const safeGenre = allowedGenres.has(String(genre)) ? (genre as MediaPlaylistTrack['genre']) : 'party';
+  const newTrack: MediaPlaylistTrack = {
+    id: `trk-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    title: cleanTitle.slice(0, 80),
+    artist: String(artist || user?.fullName || 'Community DJ').trim().slice(0, 60),
+    hindiCategory: String(hindiCategory || (sourceType === 'upload' ? 'अपलोड गाना' : 'ऑनलाइन ट्रैक')).trim().slice(0, 40),
+    duration: String(duration || (sourceType === 'upload' ? 'MP3' : 'Online')).trim().slice(0, 12),
+    genre: safeGenre,
+    bpm: Math.min(200, Math.max(60, Number(bpm) || 120)),
+    coverGradient:
+      sourceType === 'upload'
+        ? 'from-emerald-500 via-teal-600 to-cyan-700'
+        : 'from-fuchsia-600 via-purple-600 to-indigo-700',
+    visualTheme: safeGenre === 'lofi' ? 'cosmic_star' : safeGenre === 'dhol' ? 'laser_edm' : 'neon_disco',
+    sourceType: sourceType === 'upload' ? 'upload' : 'online_url',
+    audioUrl: cleanUrl,
+    uploadedByUserId: user?.userId || String(userId || ''),
+    uploadedByName: user?.fullName || 'Member',
+    createdAt: new Date().toISOString(),
+  };
+
+  if (!Array.isArray(db.customPlaylistTracks)) db.customPlaylistTracks = [];
+  db.customPlaylistTracks.unshift(newTrack);
+  if (db.customPlaylistTracks.length > 60) {
+    db.customPlaylistTracks = db.customPlaylistTracks.slice(0, 60);
+  }
+  saveDatabase(db);
+  res.json({ success: true, message: `🎵 "${newTrack.title}" प्लेलिस्ट में जुड़ गया!`, track: newTrack, tracks: db.customPlaylistTracks });
+});
+
+app.delete('/api/media/playlist/:trackId', (req, res) => {
+  const { trackId } = req.params;
+  const userId = String(req.query.userId || req.body?.userId || '').trim();
+  if (!Array.isArray(db.customPlaylistTracks)) db.customPlaylistTracks = [];
+  const idx = db.customPlaylistTracks.findIndex(t => t.id === trackId);
+  if (idx < 0) return res.status(404).json({ success: false, message: 'Track not found' });
+  const track = db.customPlaylistTracks[idx];
+  const isOwner = userId && (track.uploadedByUserId === userId || userId === 'EMO-MOM-MMO');
+  if (track.uploadedByUserId && !isOwner) {
+    return res.status(403).json({ success: false, message: 'आप केवल अपने द्वारा जोड़े गए गाने हटा सकते हैं।' });
+  }
+  db.customPlaylistTracks.splice(idx, 1);
+  saveDatabase(db);
+  res.json({ success: true, message: 'ट्रैक हटाया गया।', tracks: db.customPlaylistTracks });
 });
 
 // ==============================================================
@@ -6789,6 +6938,9 @@ function ensurePersonalRoomForUser(database: Database, user: UserProfile): NonNu
     if (!Array.isArray(existing.lockedSeats)) existing.lockedSeats = [];
     if (!Array.isArray(existing.followers)) existing.followers = [];
     if (!Array.isArray(existing.audience)) existing.audience = [user.userId];
+    if (!Array.isArray(existing.adminUserIds)) existing.adminUserIds = [];
+    existing.roomLevel = Math.max(1, Number(existing.roomLevel || user.gameLevel || existing.hostLevel || 1));
+    existing.maxAdminSlots = 1 + existing.roomLevel;
   }
 
   return existing;
@@ -6883,6 +7035,10 @@ function buildRoomSummary(r: any, viewerId?: string) {
   const activePackets = (Array.isArray(r.activePackets) ? r.activePackets : []).filter(
     (p: any) => p.remainingCoins > 0 && p.claimedBy.length < p.maxClaims && new Date(p.expiresAt).getTime() > nowMs
   );
+  const hostUser = db.users.find(u => u.userId === r.hostUserId);
+  const roomLevel = Math.max(1, Number(r.roomLevel || hostUser?.gameLevel || r.hostLevel || 1));
+  const maxAdminSlots = 1 + roomLevel;
+  const adminUserIds = (Array.isArray(r.adminUserIds) ? r.adminUserIds : []).slice(0, maxAdminSlots);
   return {
     id: r.id,
     title: r.title,
@@ -6904,6 +7060,10 @@ function buildRoomSummary(r: any, viewerId?: string) {
     hostAvatar: r.hostAvatar,
     hostLevel: r.hostLevel || 1,
     hostCharms: r.hostCharms || 0,
+    roomLevel,
+    maxAdminSlots,
+    adminUserIds,
+    activeStageGame: r.activeStageGame || null,
     wallpaperId: r.wallpaperId || 'castle_night',
     customWallpaperUrl: r.customWallpaperUrl || '',
     stageLayout: r.stageLayout || 'classic_8',
@@ -7274,6 +7434,16 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
   }
 
   if (!Array.isArray(room.audience)) room.audience = [];
+  if (room.hostUserId === user.userId) {
+    if (!room.audience.includes(user.userId)) room.audience.push(user.userId);
+    saveDatabase(db);
+    return res.json({
+      ...buildRoomDetailPayload(room, user.userId),
+      user,
+      isOwner: true,
+      message: `👑 आप अपने रूम "${room.title}" के Owner हैं — लाइव स्टेज सक्रिय है!`,
+    });
+  }
   const firstJoin = !room.audience.includes(user.userId);
   if (firstJoin) {
     room.audience.push(user.userId);
@@ -7330,6 +7500,12 @@ app.post('/api/game/voice-rooms/:roomId/follow', (req, res) => {
   );
   if (!room || !user) {
     return res.status(404).json({ success: false, message: 'Room or user not found' });
+  }
+  if (room.hostUserId === user.userId) {
+    return res.status(400).json({
+      success: false,
+      message: 'रूम मालिक (Owner) अपने ही रूम को Follow नहीं कर सकता!',
+    });
   }
   if (!Array.isArray(room.followers)) room.followers = [];
   if (!Array.isArray(user.followedRooms)) user.followedRooms = [];
@@ -7729,8 +7905,10 @@ app.post('/api/game/voice-rooms/:roomId/host-action', (req, res) => {
     return res.status(404).json({ success: false, message: 'Room not found' });
   }
 
-  if (room.hostUserId !== hostUserId && hostUserId !== 'EMO-MOM-MMO') {
-    return res.status(403).json({ success: false, message: 'Only room owner can perform this action' });
+  const isOwnerOrPlatformAdmin = room.hostUserId === hostUserId || hostUserId === 'EMO-MOM-MMO';
+  const isRoomAdmin = Array.isArray(room.adminUserIds) && room.adminUserIds.includes(hostUserId);
+  if (!isOwnerOrPlatformAdmin && !isRoomAdmin) {
+    return res.status(403).json({ success: false, message: 'केवल रूम Owner या Room Admin ही यह स्टेज कंट्रोल कर सकते हैं।' });
   }
 
   if (!Array.isArray(room.lockedSeats)) room.lockedSeats = [];
@@ -7742,6 +7920,9 @@ app.post('/api/game/voice-rooms/:roomId/host-action', (req, res) => {
     room.youtubeVideoTitle = String(youtubeVideoTitle || '').trim();
     room.stageLayout = 'watch_party';
   } else if (typeof seatIndex === 'number' && room.seats[seatIndex]) {
+    if (room.seats[seatIndex].userId === room.hostUserId && !isOwnerOrPlatformAdmin) {
+      return res.status(403).json({ success: false, message: 'Room Admin मालिक की सीट को म्यूट/किक नहीं कर सकता।' });
+    }
     if (action === 'mute') {
       room.seats[seatIndex].isMuted = true;
       room.seats[seatIndex].isSpeaking = false;
@@ -7777,6 +7958,195 @@ app.post('/api/game/voice-rooms/:roomId/host-action', (req, res) => {
     success: true,
     room: buildRoomSummary(room, hostUserId),
     seats: room.seats.map((s: any, idx: number) => ({ ...s, isLocked: lockedSet.has(idx) })),
+  });
+});
+
+// 9.2b Manage Level-Based Room Admins (Level 1 = 2 Admins, Level 2 = 3 Admins, +1 Admin per Level)
+app.post('/api/game/voice-rooms/:roomId/admins', (req, res) => {
+  const { roomId } = req.params;
+  const { ownerUserId, targetUserId, action } = req.body || {};
+  const rooms = getOrCreateRooms(db);
+  const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase());
+  if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
+
+  if (room.hostUserId !== ownerUserId && ownerUserId !== 'EMO-MOM-MMO') {
+    return res.status(403).json({ success: false, message: 'केवल रूम Owner ही Room Admin नियुक्त या हटा सकते हैं।' });
+  }
+  const targetUser = db.users.find(u => u.userId.toLowerCase() === String(targetUserId || '').trim().toLowerCase());
+  if (!targetUser) return res.status(404).json({ success: false, message: 'सदस्य नहीं मिला।' });
+  if (targetUser.userId === room.hostUserId) {
+    return res.status(400).json({ success: false, message: 'रूम Owner पहले से सर्वशक्तिमान Host हैं।' });
+  }
+
+  const hostUser = db.users.find(u => u.userId === room.hostUserId);
+  const roomLevel = Math.max(1, Number(room.roomLevel || hostUser?.gameLevel || room.hostLevel || 1));
+  const maxAdminSlots = 1 + roomLevel;
+  room.roomLevel = roomLevel;
+  room.maxAdminSlots = maxAdminSlots;
+  if (!Array.isArray(room.adminUserIds)) room.adminUserIds = [];
+
+  if (action === 'demote' || action === 'remove') {
+    room.adminUserIds = room.adminUserIds.filter(id => id !== targetUser.userId);
+    if (!room.chatMessages) room.chatMessages = [];
+    room.chatMessages.push({
+      id: `adm-rem-${Date.now()}`,
+      senderId: 'SYSTEM',
+      sender: 'System',
+      senderRoll: 'STAGE',
+      text: `🛡️ ${targetUser.fullName} को Room Admin पद से हटा दिया गया।`,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+  } else {
+    if (room.adminUserIds.includes(targetUser.userId)) {
+      return res.json({ success: true, ...buildRoomDetailPayload(room, ownerUserId), message: 'यह सदस्य पहले से Room Admin है।' });
+    }
+    if (room.adminUserIds.length >= maxAdminSlots) {
+      return res.status(400).json({
+        success: false,
+        message: `Room Level ${roomLevel} पर अधिकतम ${maxAdminSlots} Room Admins ही रखे जा सकते हैं! (+1 सीट के लिए रूम लेवल बढ़ाएं)`,
+      });
+    }
+    room.adminUserIds.push(targetUser.userId);
+    if (!room.chatMessages) room.chatMessages = [];
+    room.chatMessages.push({
+      id: `adm-add-${Date.now()}`,
+      senderId: 'SYSTEM',
+      sender: 'System',
+      senderRoll: 'STAGE',
+      text: `🛡️ बधाई हो! ${targetUser.fullName} को Room Admin बनाया गया (${room.adminUserIds.length}/${maxAdminSlots} स्लॉट्स)।`,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+    db.notifications.unshift({
+      id: `notif-adm-${Date.now()}`,
+      userId: targetUser.userId,
+      title: `🛡️ You are now Room Admin in ${room.title}`,
+      message: `आपको रूम #${room.roomAddress} में Room Admin बनाया गया है! अब आप माइक सीट मैनेज कर सकते हैं और Stage Games स्टार्ट कर सकते हैं।`,
+      type: 'system',
+      read: false,
+      date: new Date().toISOString().split('T')[0],
+    });
+  }
+
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    ...buildRoomDetailPayload(room, ownerUserId),
+    message: action === 'demote' ? `${targetUser.fullName} को हटाया गया।` : `🛡️ ${targetUser.fullName} को Room Admin बनाया गया!`,
+  });
+});
+
+// 9.2c Invite Visitor to Grab a Mic Seat (Owner or Room Admin only)
+app.post('/api/game/voice-rooms/:roomId/invite-to-seat', (req, res) => {
+  const { roomId } = req.params;
+  const { actorUserId, targetUserId, seatIndex } = req.body || {};
+  const rooms = getOrCreateRooms(db);
+  const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase());
+  if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
+
+  const isAllowed =
+    room.hostUserId === actorUserId ||
+    actorUserId === 'EMO-MOM-MMO' ||
+    (Array.isArray(room.adminUserIds) && room.adminUserIds.includes(actorUserId));
+  if (!isAllowed) {
+    return res.status(403).json({ success: false, message: 'केवल Room Owner या Room Admin ही किसी प्लेयर को सीट पर बुला सकते हैं।' });
+  }
+
+  const targetUser = db.users.find(u => u.userId.toLowerCase() === String(targetUserId || '').trim().toLowerCase());
+  if (!targetUser) return res.status(404).json({ success: false, message: 'Target user not found' });
+
+  const lockedSet = new Set<number>(Array.isArray(room.lockedSeats) ? room.lockedSeats : []);
+  let idx = typeof seatIndex === 'number' ? seatIndex : -1;
+  if (idx < 0 || idx >= 8 || room.seats[idx]?.userId || lockedSet.has(idx)) {
+    idx = (room.seats || []).findIndex((s: any, i: number) => !s.userId && !lockedSet.has(i));
+  }
+  if (idx === -1) {
+    return res.status(400).json({ success: false, message: 'कोई खाली और अनलॉक माइक सीट उपलब्ध नहीं है।' });
+  }
+
+  // Clear any existing seat occupied by targetUser first
+  room.seats = (room.seats || []).map((s: any) =>
+    s.userId && s.userId.toLowerCase() === targetUser.userId.toLowerCase()
+      ? { seatNumber: s.seatNumber, seatNumberLabel: String(s.seatNumber), isMuted: false, isSpeaking: false, charms: 0 }
+      : s
+  );
+  room.seats[idx] = {
+    seatNumber: idx + 1,
+    userId: targetUser.userId,
+    userName: targetUser.fullName,
+    gameLevel: targetUser.gameLevel || 1,
+    charms: targetUser.charms || 0,
+    isMuted: false,
+    isSpeaking: true,
+    userAvatar: targetUser.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${targetUser.userId}`,
+  };
+  if (!Array.isArray(room.audience)) room.audience = [];
+  if (!room.audience.includes(targetUser.userId)) room.audience.push(targetUser.userId);
+  if (!room.chatMessages) room.chatMessages = [];
+  room.chatMessages.push({
+    id: `seat-inv-${Date.now()}`,
+    senderId: 'SYSTEM',
+    sender: 'System',
+    senderRoll: 'STAGE',
+    text: `🎙️ ${targetUser.fullName} को सीट #${idx + 1} पर आमंत्रित कर बैठाया गया!`,
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  });
+
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    ...buildRoomDetailPayload(room, actorUserId),
+    message: `🎙️ ${targetUser.fullName} को सीट #${idx + 1} पर बुलाया गया!`,
+  });
+});
+
+// 9.2d Start / Clear Voice Room Stage Game (Strictly Owner or Room Admin Only)
+app.post('/api/game/voice-rooms/:roomId/set-game', (req, res) => {
+  const { roomId } = req.params;
+  const { userId, gameKey } = req.body || {};
+  const rooms = getOrCreateRooms(db);
+  const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase());
+  if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
+
+  const isAllowed =
+    room.hostUserId === userId ||
+    userId === 'EMO-MOM-MMO' ||
+    (Array.isArray(room.adminUserIds) && room.adminUserIds.includes(userId));
+  if (!isAllowed) {
+    return res.status(403).json({
+      success: false,
+      message: '🔒 केवल Room Owner या Room Admin ही वॉइस रूम में Stage Game शुरू/चेंज कर सकते हैं!',
+    });
+  }
+
+  const actor = db.users.find(u => u.userId === userId);
+  const cleanGameKey = String(gameKey || '').trim();
+  room.activeStageGame = cleanGameKey
+    ? {
+        gameKey: cleanGameKey,
+        startedByUserId: userId,
+        startedByName: actor?.fullName || room.hostName,
+        startedAt: new Date().toISOString(),
+      }
+    : null;
+
+  if (!room.chatMessages) room.chatMessages = [];
+  room.chatMessages.push({
+    id: `sgame-${Date.now()}`,
+    senderId: 'SYSTEM',
+    sender: 'System',
+    senderRoll: 'STAGE',
+    text: cleanGameKey
+      ? `🎮 ${actor?.fullName || 'Host'} ने Stage Game "${cleanGameKey}" शुरू किया!`
+      : `🎮 Stage Game समाप्त किया गया।`,
+    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  });
+  if (room.chatMessages.length > 80) room.chatMessages = room.chatMessages.slice(-80);
+
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    ...buildRoomDetailPayload(room, userId),
+    message: cleanGameKey ? `🎮 Stage Game (${cleanGameKey}) शुरू हो गया!` : 'Stage Game बंद किया गया।',
   });
 });
 
@@ -8411,6 +8781,7 @@ app.get('/api/community/player-profile/:userId', (req, res) => {
     verifiedAt: u.verifiedAt,
     role: u.role,
     isOnline: Boolean(u.isOnline),
+    liveMood: u.liveMood || undefined,
     activeRelationships: (u.activeRelationships || []).filter(b => b.status === 'accepted'),
     ownedRelationshipTokens: u.ownedRelationshipTokens || [],
     familyId: u.familyId || '',
@@ -10964,8 +11335,49 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 ESP Server is running on http://0.0.0.0:${PORT}`);
+  const httpServer = http.createServer(app);
+
+  attachLiveRealtimeEngine(httpServer, {
+    getUsers: () => db.users,
+    saveDatabase: () => saveDatabase(db),
+    logCoinTransaction: (user, params) => logCoinTransaction(db, user, params),
+    calculateLevelFromXp,
+    getPublicChatHistory: () => {
+      if (!Array.isArray(db.publicLoungeChat)) db.publicLoungeChat = [];
+      return db.publicLoungeChat;
+    },
+    pushPublicChatMessage: (msg) => {
+      if (!Array.isArray(db.publicLoungeChat)) db.publicLoungeChat = [];
+      db.publicLoungeChat.push(msg);
+      if (db.publicLoungeChat.length > 100) {
+        db.publicLoungeChat = db.publicLoungeChat.slice(-100);
+      }
+    },
+    onVoiceRoomChatFromWs: (roomId, sender, text) => {
+      const rooms = getOrCreateRooms(db);
+      const room = rooms.find(
+        r => r.id.toLowerCase() === roomId.toLowerCase() || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase()
+      );
+      if (!room) return;
+      if (!Array.isArray(room.chatMessages)) room.chatMessages = [];
+      room.chatMessages.push({
+        id: `vws-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        senderId: sender.userId,
+        sender: sender.fullName,
+        senderRoll: sender.userId,
+        senderAvatar: sender.avatar,
+        text,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+      if (room.chatMessages.length > 80) {
+        room.chatMessages = room.chatMessages.slice(-80);
+      }
+      saveDatabase(db);
+    },
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`🚀 ESP Server + Live WebSocket Engine running on http://0.0.0.0:${PORT}`);
   });
 }
 

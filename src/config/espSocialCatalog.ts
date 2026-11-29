@@ -2,7 +2,16 @@
 // Safe for both client components and server.ts (pure TS constants, zero asset imports)
 
 export interface RelationshipTokenItem {
-  id: 'rel_bestie' | 'rel_bro' | 'rel_sis' | 'rel_mentor' | 'rel_soulmate' | 'rel_cp';
+  id:
+    | 'rel_bestie'
+    | 'rel_bro'
+    | 'rel_sis'
+    | 'rel_mentor'
+    | 'rel_soulmate'
+    | 'rel_cp'
+    | 'rel_promise_ring'
+    | 'rel_gold_ring'
+    | 'rel_diamond_ring';
   tagName: string;
   hindiName: string;
   badgeIcon: string;
@@ -12,6 +21,7 @@ export interface RelationshipTokenItem {
   textClass: string;
   perks: string;
   isCpTier?: boolean;
+  isRing?: boolean;
 }
 
 export const RELATIONSHIP_TOKENS: RelationshipTokenItem[] = [
@@ -60,6 +70,31 @@ export const RELATIONSHIP_TOKENS: RelationshipTokenItem[] = [
     perks: 'गोल्डन आउल क्रेस्ट + मेंटर-स्टूडेंट EXP बोनस टैग',
   },
   {
+    id: 'rel_promise_ring',
+    tagName: 'Promise Ring',
+    hindiName: 'सिल्वर प्रॉमिस रिंग (Silver Ring)',
+    badgeIcon: '💍',
+    coinPrice: 149,
+    gradient: 'from-slate-500 via-cyan-600 to-sky-700',
+    borderClass: 'border-cyan-300',
+    textClass: 'text-cyan-950',
+    perks: 'दोस्ती व प्यार की पहली सिल्वर रिंग • पार्टनर को भेजकर प्रोफाइल पर चमकाएं',
+    isRing: true,
+  },
+  {
+    id: 'rel_gold_ring',
+    tagName: 'Gold Ring',
+    hindiName: 'रॉयल गोल्ड कपल रिंग (Gold Ring)',
+    badgeIcon: '💛',
+    coinPrice: 499,
+    gradient: 'from-amber-500 via-yellow-500 to-orange-600',
+    borderClass: 'border-amber-300',
+    textClass: 'text-amber-950',
+    perks: 'सोने की चमकदार कपल रिंग + रूम एंट्री गोल्डन बॉर्डर इफ़ेक्ट',
+    isRing: true,
+    isCpTier: true,
+  },
+  {
     id: 'rel_soulmate',
     tagName: 'Soulmate',
     hindiName: 'हमसफ़र (Soulmate)',
@@ -80,6 +115,20 @@ export const RELATIONSHIP_TOKENS: RelationshipTokenItem[] = [
     borderClass: 'border-purple-400',
     textClass: 'text-purple-950',
     perks: 'डायमंड रिंग CP क्रेस्ट + वेडिंग स्टेज अनलॉक व एनिवर्सरी बैज',
+    isCpTier: true,
+    isRing: true,
+  },
+  {
+    id: 'rel_diamond_ring',
+    tagName: 'Diamond Ring',
+    hindiName: 'एटरनिटी डायमंड रिंग (Mythic Ring)',
+    badgeIcon: '💎',
+    coinPrice: 1999,
+    gradient: 'from-fuchsia-600 via-indigo-600 to-cyan-500',
+    borderClass: 'border-fuchsia-400',
+    textClass: 'text-fuchsia-950',
+    perks: 'सबसे प्रीमियम हीरे की रिंग + वेडिंग हॉल व VIP कपल शाइन बैज',
+    isRing: true,
     isCpTier: true,
   },
 ];

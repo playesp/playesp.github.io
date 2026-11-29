@@ -67,11 +67,13 @@ import type {
   NwiTreeRecord
 } from '../types/index.ts';
 import { api } from '../services/api.ts';
+import { syncUserToFirestore } from '../services/firebase.ts';
 import { DigitalIdCard } from '../components/DigitalIdCard.tsx';
 import { MultiCardShowcase } from '../components/MultiCardShowcase.tsx';
 import { PromotionalPoster } from '../components/PromotionalPoster.tsx';
 import { DailyStreakCounter } from '../components/DailyStreakCounter.tsx';
 import { DailyTasks } from '../components/DailyTasks.tsx';
+import { DailyLuckySpin } from '../components/games/DailyLuckySpin.tsx';
 import { ReferralGrowthChart } from '../components/ReferralGrowthChart.tsx';
 import { ReferralAnalytics } from '../components/ReferralAnalytics.tsx';
 import { TopReferrersWidget } from '../components/TopReferrersWidget.tsx';
@@ -80,7 +82,6 @@ import { TransactionHistory } from '../components/TransactionHistory.tsx';
 import { FRAME_CATALOG, VIP_TIERS } from '../config/economy.ts';
 import { getPlanVisualTheme } from '../config/planThemes.ts';
 import { showToast } from '../services/toast.ts';
-import { auth, signInWithGoogle, syncUserToFirestore } from '../services/firebase.ts';
 import { UserProfileSheetModal, type RichProfileData } from '../components/UserProfileSheetModal.tsx';
 import { FacebookPhotoCropModal } from '../components/FacebookPhotoCropModal.tsx';
 import { MoreOptionsPopupModal, type MoreOptionItem } from '../components/SystemPopupModals.tsx';
@@ -605,6 +606,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return () => clearInterval(interval);
   }, [user.userId]);
 
+  useEffect(() => {
+    if (activeTab === 'coins_ledger') {
+      loadCoinsHistory();
+    }
+  }, [activeTab, user.coins]);
+
   const handleTerminateSession = async (sessionId?: string, allOthers = false) => {
     if (allOthers) {
       setTerminatingAll(true);
@@ -742,34 +749,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  const handleCloudSync = async () => {
-    if (isSyncing) return;
-    setIsSyncing(true);
-    try {
-      if (!auth.currentUser) {
-        await signInWithGoogle();
-      }
-      await syncUserToFirestore(user, false);
-      showToast('☁️ प्रोफाइल व वॉलेट रिकॉर्ड सफलतापूर्वक Firestore Cloud पर सिंक हो गया!', 'success');
-    } catch (err: any) {
-      const code = String(err?.code || '');
-      const msg = String(err?.message || '');
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'playesp.github.io';
-      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        showToast(
-          `⚠️ डोमेन "${host}" Firebase Authentication Authorized Domains में नहीं है। Admin इसे Firebase Console में जोड़ें — आपका अकाउंट लॉगिन व लोकल सिंक पहले से सुरक्षित है।`,
-          'warning',
-          'Domain Authorization Required',
-          7000
-        );
-      } else {
-        showToast(msg || 'Cloud Sync के लिए Google सत्यापन पूरा करें।', 'error');
-      }
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
   const handleUpgradeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setUpgradeMsg(null);
@@ -865,28 +844,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       onClick: () => setActiveTab('devices'),
     },
     {
-      id: 'dash-cloud-sync',
-      label: isSyncing ? 'Syncing Cloud...' : 'Cloud Sync (Google Firestore)',
-      subLabel: 'प्रोफाइल व वॉलेट डेटा क्लाउड में सुरक्षित करें',
-      icon: <RefreshCw className="w-4 h-4 text-[#388e3c]" />,
-      onClick: handleCloudSync,
-    },
-    {
       id: 'dash-whatsapp',
       label: 'Share Invite on WhatsApp',
       subLabel: 'तुरंत व्हाट्सएप रेफरल संदेश भेजें',
       icon: <Share2 className="w-4 h-4 text-[#388e3c]" />,
       onClick: () => {
         window.location.href = whatsappInviteUrl;
-      },
-    },
-    {
-      id: 'dash-portal',
-      label: 'Official Live Web Portal',
-      subLabel: 'playesp.github.io खोलें',
-      icon: <ExternalLink className="w-4 h-4 text-[#2874f0]" />,
-      onClick: () => {
-        window.location.href = 'https://playesp.github.io/';
       },
     },
   ];
@@ -1353,6 +1316,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="lg:col-span-2 space-y-5">
+            {/* Daily Lucky Spin (Once Every 24 Hours, Random Coins + Coin Ledger Integration) */}
+            <DailyLuckySpin
+              user={user}
+              onUpdateUser={onUpdateUser}
+              onViewCoinLedger={() => {
+                setActiveTab('coins_ledger');
+                loadCoinsHistory();
+              }}
+              onSpinComplete={() => {
+                loadCoinsHistory();
+                loadDashboardData();
+              }}
+            />
+
             {/* Visual Daily Streak Counter (Consecutive Days + 7-Day Mystery Gift Progress) */}
             <DailyStreakCounter
               user={user}

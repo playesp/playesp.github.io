@@ -117,6 +117,8 @@ interface VoiceRoomStageCanvasProps {
   onOpenRelationships?: () => void;
   onOpenFamily?: () => void;
   onQuickOpenMiniGame?: () => void;
+  canManageStageGames?: boolean;
+  onClearActiveStageGame?: () => void;
 }
 
 const HEART_INTERACT_TABS = ['Interact', 'Select', 'Reveal', 'Confess'] as const;
@@ -168,6 +170,8 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
   onOpenRelationships,
   onOpenFamily,
   onQuickOpenMiniGame,
+  canManageStageGames,
+  onClearActiveStageGame,
 }) => {
   const [chatText, setChatText] = useState('');
   const [showEmojiTray, setShowEmojiTray] = useState(false);
@@ -185,6 +189,11 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
   const isOwner =
     room.hostUserId === currentUser.userId ||
     currentUser.userId === 'EMO-MOM-MMO';
+  const adminUserIds = Array.isArray(room.adminUserIds) ? room.adminUserIds : [];
+  const isRoomAdmin = isOwner || adminUserIds.includes(currentUser.userId);
+  const canControlGames = canManageStageGames !== undefined ? canManageStageGames : isRoomAdmin;
+  const roomLevel = Math.max(1, Number(room.roomLevel || 1));
+  const maxAdminSlots = Number(room.maxAdminSlots || 1 + roomLevel);
   const isMyFixedPersonalRoom =
     Boolean(room.isPersonalFixed) && room.hostUserId === currentUser.userId;
 
@@ -231,7 +240,7 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
       >
         <div
           onClick={() => {
-            if (isLocked && isOwner) {
+            if (isLocked && isRoomAdmin) {
               onHostToggleSeatLock(idx, false);
             } else {
               onSeatClick(seat, idx);
@@ -304,8 +313,8 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
             </div>
           )}
 
-          {/* Owner quick lock/unlock chip on empty seat */}
-          {isOwner && !isOccupied && (
+          {/* Owner / Room Admin quick lock/unlock chip on empty seat */}
+          {isRoomAdmin && !isOccupied && (
             <button
               type="button"
               onClick={(e) => {
@@ -464,37 +473,50 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
                       FIXED
                     </span>
                   )}
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-cyan-500/25 text-cyan-200 border border-cyan-300/35 text-[8px] font-sans font-black"
+                    title={`Room Level ${roomLevel} • ${adminUserIds.length}/${maxAdminSlots} Room Admins`}
+                  >
+                    Lvl {roomLevel} · 🛡️ {adminUserIds.length}/{maxAdminSlots}
+                  </span>
+                  {isRoomAdmin && !isOwner && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-200 border border-emerald-300/40 text-[8px] font-sans font-black">
+                      🛡️ Room Admin
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {/* Follow + / Following ✓ Button */}
-              <button
-                type="button"
-                onClick={onToggleFollowRoom}
-                className={`h-7 px-2.5 rounded-full text-[11px] font-black flex items-center gap-1 shrink-0 transition cursor-pointer ${
-                  room.isFollowed
-                    ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
-                    : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 shadow-sm'
-                }`}
-                title={room.isFollowed ? 'Unfollow room' : 'Follow this room'}
-              >
-                {room.isFollowed ? (
-                  <>
-                    <Check className="w-3 h-3" />
-                    <span className="hidden sm:inline">Following</span>
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Follow</span>
-                  </>
-                )}
-                {(room.followersCount || 0) > 0 && (
-                  <span className="text-[9px] opacity-85 font-mono">
-                    {room.followersCount}
-                  </span>
-                )}
-              </button>
+              {/* Follow + / Following ✓ Button (Hidden for Room Owner) */}
+              {!isOwner && (
+                <button
+                  type="button"
+                  onClick={onToggleFollowRoom}
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-black flex items-center gap-1 shrink-0 transition cursor-pointer ${
+                    room.isFollowed
+                      ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                      : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950 shadow-sm'
+                  }`}
+                  title={room.isFollowed ? 'Unfollow room' : 'Follow this room'}
+                >
+                  {room.isFollowed ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      <span className="hidden sm:inline">Following</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Follow</span>
+                    </>
+                  )}
+                  {(room.followersCount || 0) > 0 && (
+                    <span className="text-[9px] opacity-85 font-mono">
+                      {room.followersCount}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
@@ -537,7 +559,7 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
               <span>online: {audienceCount}</span>
             </button>
 
-            {!hasJoinedRoom && (
+            {!isOwner && !hasJoinedRoom && (
               <button
                 type="button"
                 onClick={onJoinRoom}
@@ -550,7 +572,7 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenDesignModal(isOwner ? 'design' : 'invite')}
+              onClick={() => onOpenDesignModal(isOwner ? 'design' : isRoomAdmin ? 'seats' : 'invite')}
               className="w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-md border border-white/15 text-white flex items-center justify-center cursor-pointer transition"
               title="रूम सेटिंग्स, वॉलपेपर व इनवाइट"
             >
@@ -618,14 +640,14 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
                 <span>Start PK</span>
               </button>
             )}
-            {onQuickOpenMiniGame && (
+            {onQuickOpenMiniGame && canControlGames && (
               <button
                 type="button"
                 onClick={onQuickOpenMiniGame}
                 className="px-2.5 py-1 min-h-[28px] rounded-full bg-cyan-500/85 hover:bg-cyan-500 text-white font-bold flex items-center gap-1 cursor-pointer transition border border-cyan-300/40 whitespace-nowrap shrink-0"
               >
                 <Gamepad2 className="w-3 h-3 shrink-0" />
-                <span>Games</span>
+                <span>Stage Games</span>
               </button>
             )}
             {onOpenFamily && (
@@ -837,6 +859,31 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
             </div>
           );
         })()}
+        {/* ACTIVE STAGE GAME LIVE BANNER */}
+        {room.activeStageGame?.gameKey && (
+          <div className="bg-slate-950/85 backdrop-blur-md border border-cyan-400/50 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[11px] shadow-lg">
+            <div className="flex items-center gap-2 min-w-0">
+              <Gamepad2 className="w-4 h-4 text-cyan-300 shrink-0 animate-pulse" />
+              <span className="font-black text-cyan-200 truncate">
+                🎮 Live Stage Game: {room.activeStageGame.gameTitle || room.activeStageGame.gameKey}
+              </span>
+              {room.activeStageGame.startedByName && (
+                <span className="hidden sm:inline text-[10px] text-slate-300">
+                  • Host/Admin: {room.activeStageGame.startedByName}
+                </span>
+              )}
+            </div>
+            {canControlGames && onClearActiveStageGame && (
+              <button
+                type="button"
+                onClick={onClearActiveStageGame}
+                className="px-2.5 py-0.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black cursor-pointer shrink-0"
+              >
+                Stop Game
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 3. CENTER STAGE AREA (4 SWITCHABLE LAYOUTS) */}
@@ -1313,7 +1360,7 @@ export const VoiceRoomStageCanvas: React.FC<VoiceRoomStageCanvasProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenDesignModal(isOwner ? 'design' : 'invite')}
+            onClick={() => onOpenDesignModal(isOwner ? 'design' : isRoomAdmin ? 'seats' : 'invite')}
             className="w-8 h-8 min-[380px]:w-9 min-[380px]:h-9 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
             title="Wallpaper, Design & Invite"
           >

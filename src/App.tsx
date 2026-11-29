@@ -5,12 +5,12 @@
 
 import React, { useState, useEffect } from 'react';
 import type { UserProfile, PlatformSettings, ServiceItem, PublicSponsorPreview } from './types/index.ts';
-import { api } from './services/api.ts';
+import { api, type PendingRegistrationSync } from './services/api.ts';
 import { syncUserToFirestore, subscribeToPlatformConfig } from './services/firebase.ts';
 import { applyStaticCloudConfig } from './services/staticFallback.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { Footer } from './components/Footer.tsx';
-import { LoginModal } from './components/LoginModal.tsx';
+import { LoginModal, LoginPanel } from './components/LoginModal.tsx';
 import { AdminLoginModal } from './components/AdminLoginModal.tsx';
 import { IdCardModal } from './components/IdCardModal.tsx';
 import { LegalComplianceModal } from './components/LegalComplianceModal.tsx';
@@ -91,7 +91,7 @@ export default function App() {
     minWithdrawal: 50,
     defaultReferralCommissionRate: 0.40,
     blogReferenceUrl: 'https://emofi100.blogspot.com/2024/03/earning-service-platform-esp.html?m=1',
-    joiningFormUrl: 'https://docs.google.com/forms/d/e/1FAIpQLScqqyR1CDev8HEmpKaSzvRd1hcIERIIOP1qYWL1NaPV_9L-rg/viewform?usp=sf_link',
+    joiningFormUrl: '',
     bannerNotice: '🎉 Welcome to Earning System Platform (ESP)! Join starting at ₹10 & receive your Verified Member Digital ID Card!',
   });
   
@@ -136,6 +136,7 @@ export default function App() {
   const [initialRegMode, setInitialRegMode] = useState<'business' | 'gamer'>('business');
   const [referralSponsor, setReferralSponsor] = useState<PublicSponsorPreview | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
+  const [loginInitialIdentifier, setLoginInitialIdentifier] = useState<string>('');
   const [joinSelectionModalOpen, setJoinSelectionModalOpen] = useState<boolean>(false);
   const [newVisitorModalOpen, setNewVisitorModalOpen] = useState<boolean>(false);
   const [welcomePopupOpen, setWelcomePopupOpen] = useState<boolean>(false);
@@ -149,7 +150,11 @@ export default function App() {
   const [showWeeklyRewardPopup, setShowWeeklyRewardPopup] = useState(false);
   const [weeklyPopupReason, setWeeklyPopupReason] = useState<'login' | 'midnight' | 'manual'>('login');
   const weeklyLiveIstDateRef = React.useRef<string>('');
+  const initialRestoreCheckedRef = React.useRef<boolean>(false);
   const [remoteLogoutNotice, setRemoteLogoutNotice] = useState<string | null>(null);
+  const [pendingSyncList, setPendingSyncList] = useState<PendingRegistrationSync[]>(() => api.getUnsyncedLocalRegistrations());
+  const [retryingSyncId, setRetryingSyncId] = useState<string | null>(null);
+  const [rejectedNoticeUser, setRejectedNoticeUser] = useState<UserProfile | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
@@ -247,19 +252,55 @@ export default function App() {
     };
     document.addEventListener('pointerdown', handleGlobalButtonPulse, { passive: true });
 
-    // Multi-Device synchronization on mount and when returning to browser tab
+    // Multi-Device synchronization & explicit incomplete local registration sync check
     const verifyCurrentSession = async () => {
+      const unsynced = api.getUnsyncedLocalRegistrations();
+      if (unsynced.length > 0) {
+        setPendingSyncList(unsynced);
+      }
       const stored = api.getStoredUser();
       if (!stored) return;
+      if (!initialRestoreCheckedRef.current && stored.status === 'rejected') {
+        initialRestoreCheckedRef.current = true;
+        setRejectedNoticeUser(stored);
+      }
       try {
         const check = await api.verifySession(stored.userId);
         if (check.valid && check.user) {
           setCurrentUser(check.user);
+          if (check.user.status === 'rejected' && !initialRestoreCheckedRef.current) {
+            initialRestoreCheckedRef.current = true;
+            setRejectedNoticeUser(check.user);
+          } else if (check.user.status === 'rejected' && stored.status !== 'rejected') {
+            setRejectedNoticeUser(check.user);
+          }
+          // If this stored user was marked pending-sync locally, clear resolved pending entry
+          if (unsynced.some(u => u.userId.toLowerCase() === check.user!.userId.toLowerCase())) {
+            api.dismissUnsyncedLocalRegistration(check.user.userId);
+            setPendingSyncList(api.getUnsyncedLocalRegistrations());
+          }
         } else if (check.sessionTerminated) {
           setCurrentUser(null);
           api.setStoredUser(null);
           setCurrentTab('home');
           setRemoteLogoutNotice(check.message || 'आपका यह डिवाइस किसी अन्य डिवाइस से रिमोटली लॉगआउट कर दिया गया है।');
+        } else {
+          // Do NOT silently log out if registration only exists locally or failed server sync; prompt user to retry sync
+          const latestUnsynced = api.getUnsyncedLocalRegistrations();
+          if (latestUnsynced.length > 0) {
+            setPendingSyncList(latestUnsynced);
+          } else if (stored?.userId) {
+            setPendingSyncList([
+              {
+                id: stored.userId,
+                userId: stored.userId,
+                payload: stored,
+                createdAt: stored.createdAt || new Date().toISOString(),
+                lastAttemptAt: new Date().toISOString(),
+                errorMessage: check.message || 'सर्वर से डेटा सिंक नहीं हो पाया। कृपया पुनः सिंक करें।',
+              },
+            ]);
+          }
         }
       } catch (e) {
         console.warn('Session sync note:', e);
@@ -494,6 +535,13 @@ export default function App() {
     showToast(`नमस्ते ${user.fullName}, ESP पोर्टल में आपका स्वागत है!`, 'success');
     setCurrentUser(user);
     setRemoteLogoutNotice(null);
+    setPendingSyncList(api.getUnsyncedLocalRegistrations());
+    if (user.status === 'rejected') {
+      initialRestoreCheckedRef.current = true;
+      setRejectedNoticeUser(user);
+    } else {
+      setRejectedNoticeUser(null);
+    }
 
     const savedWs = user.workspaceState;
     const validDashboardTabs: DashboardTabType[] = [
@@ -518,6 +566,8 @@ export default function App() {
       setGamingInitialSubTab(gTab);
       setActiveGamingSubTab(gTab);
       setCurrentTab('gaming-room');
+    } else if (destination === 'platform') {
+      setCurrentTab('dashboard');
     } else if (savedWs?.lastTab && validUserTabs.has(savedWs.lastTab)) {
       if (savedWs.lastGamingSubTab) {
         setGamingInitialSubTab(savedWs.lastGamingSubTab as any);
@@ -531,9 +581,10 @@ export default function App() {
     } else {
       setCurrentTab('dashboard');
     }
-    if (promptProfileChoice && !isGamerAccount && destination !== 'gaming-room' && !savedWs?.lastTab) {
+    if (promptProfileChoice && !isGamerAccount && destination !== 'gaming-room' && !savedWs?.lastTab && !loginInitialIdentifier) {
       setShowPostLoginProfileModal(true);
     }
+    setLoginInitialIdentifier('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -640,7 +691,7 @@ export default function App() {
   };
 
   const isCleanGameLobby = currentUser?.accountType === 'gamer' && (currentTab === 'gaming-room' || currentTab === 'me');
-  const isCleanVisitorHome = !currentUser && currentTab === 'home';
+  const isCleanVisitorHome = !currentUser && (currentTab === 'home' || currentTab === 'login' || currentTab === 'register');
 
   return (
     <div className="min-h-screen bg-[#f1f3f6] text-[#212121] flex flex-col font-sans selection:bg-[#2874f0] selection:text-white w-full overflow-x-hidden">
@@ -652,7 +703,12 @@ export default function App() {
           settings={settings}
           onSelectTab={handleTabChange}
           onSelectServiceCode={code => setSelectedServiceCode(code)}
-          onOpenLogin={() => setLoginModalOpen(true)}
+          onOpenLogin={() => {
+            setLoginInitialIdentifier('');
+            setLoginDestination('platform');
+            setCurrentTab('login');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
           onOpenJoinPopup={() => setJoinSelectionModalOpen(true)}
           onOpenNewVisitorPopup={() => setNewVisitorModalOpen(true)}
           onOpenAdminLogin={() => setAdminLoginModalOpen(true)}
@@ -698,11 +754,18 @@ export default function App() {
             isLoginModalOpen={loginModalOpen}
             onSelectTab={handleTabChange}
             onSelectServiceForRegistration={handleSelectServiceForRegistration}
+            onStartRegistrationMode={mode => {
+              setInitialRegMode(mode);
+              setCurrentTab('register');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             onOpenLegalModal={() => setLegalModalOpen(true)}
             onSelectServiceCode={setSelectedServiceCode}
             onOpenLogin={() => {
+              setLoginInitialIdentifier('');
               setLoginDestination('platform');
-              setLoginModalOpen(true);
+              setCurrentTab('login');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onOpenAdminLogin={() => setAdminLoginModalOpen(true)}
             onOpenJoinPopup={() => setJoinSelectionModalOpen(true)}
@@ -773,8 +836,48 @@ export default function App() {
             onSuccessRegistration={(user, accountType) => {
               handleUserLogin(user, accountType === 'gamer' ? 'gaming-room' : 'platform');
             }}
+            onOpenLoginWithCredentials={(identifier, dest) => {
+              setCurrentUser(null);
+              api.setStoredUser(null);
+              setLoginInitialIdentifier(identifier);
+              setLoginDestination(dest);
+              setCurrentTab('login');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             onSelectTab={handleTabChange}
           />
+        )}
+
+        {currentTab === 'login' && !currentUser && (
+          <LoginPanel
+            variant="page"
+            isActive={currentTab === 'login'}
+            initialDestination={loginDestination}
+            initialIdentifier={loginInitialIdentifier}
+            onBackToHome={() => handleTabChange('home')}
+            onLoginSuccess={(u, dest) => handleUserLogin(u, dest, true)}
+            onSwitchToRegister={mode => {
+              setLoginInitialIdentifier('');
+              setInitialRegMode(mode);
+              setCurrentTab('register');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
+        {currentTab === 'login' && currentUser && (
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg mx-auto my-12 p-8 text-center space-y-4 shadow-xs">
+            <h2 className="text-xl font-bold text-[#212121]">You are already logged in</h2>
+            <p className="text-xs text-[#666666]">
+              Welcome back, {currentUser.fullName} ({currentUser.userId}).
+            </p>
+            <button
+              onClick={() => setCurrentTab(currentUser.accountType === 'gamer' ? 'gaming-room' : 'dashboard')}
+              className="px-6 py-2.5 rounded-lg font-semibold text-xs text-white bg-[#2874f0] hover:bg-[#1c62d6] transition cursor-pointer"
+            >
+              Open My Portal
+            </button>
+          </div>
         )}
 
         {currentTab === 'register' && currentUser && (
@@ -974,11 +1077,16 @@ export default function App() {
       {/* Modals */}
       <LoginModal
         isOpen={loginModalOpen}
-        onClose={() => setLoginModalOpen(false)}
+        onClose={() => {
+          setLoginModalOpen(false);
+          setLoginInitialIdentifier('');
+        }}
         initialDestination={loginDestination}
+        initialIdentifier={loginInitialIdentifier}
         onLoginSuccess={(u, dest) => handleUserLogin(u, dest, true)}
         onSwitchToRegister={mode => {
           setLoginModalOpen(false);
+          setLoginInitialIdentifier('');
           setInitialRegMode(mode);
           setCurrentTab('register');
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1222,6 +1330,187 @@ export default function App() {
           );
         })}
       </div>
+
+      {/* Incomplete Local Registration Sync Retry Modal (Never silently logs user out) */}
+      {pendingSyncList.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border-2 border-amber-400 rounded-md p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 text-[#212121]">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-sm bg-amber-100 text-[#fb641b] flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-[#212121]">
+                    अधूरा रजिस्ट्रेशन क्लाउड सिंक (Sync Retry Required)
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    आपका डेटा डिवाइस में सुरक्षित है, लेकिन अभी सर्वर/क्लाउड से पूरा सिंक नहीं हुआ है।
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSyncList([])}
+                className="p-1 rounded-sm bg-[#f1f3f6] text-slate-600 hover:text-[#212121] cursor-pointer"
+                title="बाद में याद दिलाएं"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 max-h-60 overflow-y-auto">
+              {pendingSyncList.map((entry) => {
+                const isBusy = retryingSyncId === entry.id;
+                return (
+                  <div
+                    key={entry.id}
+                    className="p-3 rounded-sm bg-amber-50 border border-amber-200 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-[#212121]">
+                          {entry.payload?.fullName || entry.userId}
+                        </p>
+                        <p className="font-mono text-[11px] text-[#2874f0] font-semibold">
+                          ID: {entry.userId} · {entry.payload?.phone || ''}
+                        </p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-xs bg-white border border-amber-300 text-[10px] font-bold text-amber-800">
+                        {entry.payload?.chosenServiceCode || 'ESP'}
+                      </span>
+                    </div>
+                    {entry.errorMessage && (
+                      <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xs px-2 py-1">
+                        {entry.errorMessage}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setRetryingSyncId(entry.id);
+                          try {
+                            const res = await api.retryUnsyncedLocalRegistration(entry);
+                            if (res.success) {
+                              if (res.user) {
+                                setCurrentUser(res.user);
+                                api.setStoredUser(res.user);
+                              }
+                              setPendingSyncList(api.getUnsyncedLocalRegistrations());
+                              showToast(
+                                res.message || '✅ रजिस्ट्रेशन डेटा सफलतापूर्वक सर्वर और क्लाउड पर सिंक हो गया!',
+                                'success'
+                              );
+                            } else {
+                              setPendingSyncList(api.getUnsyncedLocalRegistrations());
+                              showToast(res.message || 'सिंक अभी पूरा नहीं हो सका — कृपया नेटवर्क जांचें', 'error');
+                            }
+                          } finally {
+                            setRetryingSyncId(null);
+                          }
+                        }}
+                        className="flex-1 py-2 px-3 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                      >
+                        {isBusy ? 'Syncing with Server...' : '🔄 Retry Server & Cloud Sync'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          api.dismissUnsyncedLocalRegistration(entry.id);
+                          setPendingSyncList(api.getUnsyncedLocalRegistrations());
+                        }}
+                        className="px-3 py-2 rounded-sm bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                      >
+                        बाद में
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Account Rejection Reason Popup (Shown every login/restore while status === 'rejected') */}
+      {rejectedNoticeUser && rejectedNoticeUser.status === 'rejected' && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border-2 border-rose-500 rounded-md p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 text-[#212121]">
+            <div className="flex items-start justify-between gap-3 border-b border-rose-200 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-sm bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <XCircle className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-rose-800">
+                    खाता सत्यापन अस्वीकृत (Account Rejected)
+                  </h3>
+                  <p className="text-[11px] text-slate-600 font-mono">
+                    User ID: <strong>{rejectedNoticeUser.userId}</strong> · {rejectedNoticeUser.fullName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectedNoticeUser(null)}
+                className="p-1 rounded-sm bg-[#f1f3f6] text-slate-600 hover:text-[#212121] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-sm bg-rose-50 border border-rose-200 space-y-1.5">
+              <p className="text-[11px] font-bold uppercase text-rose-700">
+                एडमिन द्वारा अस्वीकृत करने की वजह (Rejection Reason):
+              </p>
+              <p className="text-xs sm:text-sm font-bold text-rose-950 leading-relaxed">
+                {rejectedNoticeUser.rejectionReason?.trim() ||
+                  'भुगतान UTR / पेमेंट प्रमाण या प्रोफ़ाइल विवरण सत्यापित नहीं हो सका। कृपया सही जानकारी के साथ एडमिन सपोर्ट से संपर्क करें।'}
+              </p>
+              {rejectedNoticeUser.rejectedAt && (
+                <p className="text-[10px] text-rose-700 font-mono pt-1">
+                  Updated: {new Date(rejectedNoticeUser.rejectedAt).toLocaleString('en-IN')}
+                </p>
+              )}
+            </div>
+
+            <div className="p-3 rounded-sm bg-[#f5f8ff] border border-blue-200 text-xs text-slate-700 space-y-1">
+              <p className="font-bold text-[#212121]">
+                ℹ️ आपका पूरा डेटा सुरक्षित सेव है (डिलीट नहीं किया गया है)
+              </p>
+              <p className="text-[11px]">
+                सहायता या पुनः सत्यापन के लिए संपर्क करें: <strong className="font-mono text-[#2874f0]">{settings.supportPhone}</strong> / WhatsApp: <strong className="font-mono text-[#388e3c]">{settings.whatsappNumber}</strong>
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectedNoticeUser(null);
+                  if (currentUser) {
+                    setDashboardInitialSubTab('complaints');
+                    setCurrentTab('dashboard');
+                  }
+                }}
+                className="px-4 py-2 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white text-xs font-bold cursor-pointer"
+              >
+                सहायता टिकट भेजें
+              </button>
+              <button
+                type="button"
+                onClick={() => setRejectedNoticeUser(null)}
+                className="px-4 py-2 rounded-sm bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-bold text-[#212121] cursor-pointer"
+              >
+                ठीक है (Close)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 24x7 Live AI Chatbot for IOIS & ESP Platform */}
       <AiChatbot />

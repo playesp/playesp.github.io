@@ -85,7 +85,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
         `🔢 *Bank UTR Reference:* ${utr}\n` +
         `📅 *Date:* ${receipt.requestDate}\n` +
         `✅ *Status:* ${receipt.status.toUpperCase()}\n\n` +
-        `🌐 ऑफिशियल पोर्टल: https://ioisplatform.github.io/`
+        `🌐 ऑफिशियल पोर्टल: https://playesp.github.io/`
     );
     return `https://api.whatsapp.com/send?text=${text}`;
   };
@@ -444,7 +444,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
         </div>
 
         <a
-          href="https://ioisplatform.github.io/"
+          href="https://playesp.github.io/"
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center space-x-1 text-[#2874f0] hover:underline font-bold text-[11px] shrink-0"

@@ -67,6 +67,10 @@ export const VoiceRoomDesignModal: React.FC<VoiceRoomDesignModalProps> = ({
   const isOwner =
     room.hostUserId === currentUser.userId ||
     currentUser.userId === 'EMO-MOM-MMO';
+  const isRoomAdmin =
+    isOwner ||
+    (Array.isArray(room.adminUserIds) &&
+      room.adminUserIds.includes(currentUser.userId));
 
   const [activeTab, setActiveTab] = useState<'design' | 'invite' | 'seats'>(
     initialTab
@@ -733,10 +737,11 @@ export const VoiceRoomDesignModal: React.FC<VoiceRoomDesignModalProps> = ({
                       </div>
                     </div>
 
-                    {isOwner && (
+                    {isRoomAdmin && (
                       <div className="flex items-center gap-1.5">
                         {isOccupied ? (
-                          seat.userId !== currentUser.userId && (
+                          seat.userId !== currentUser.userId &&
+                          seat.userId !== room.hostUserId && (
                             <>
                               <button
                                 type="button"

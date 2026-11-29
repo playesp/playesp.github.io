@@ -59,6 +59,9 @@ interface WePlayHomeLobbyProps {
   isAdmin?: boolean;
   onOpenAdmin?: () => void;
   onOpenTypingAcademy?: () => void;
+  onOpenLiveLounge?: () => void;
+  onOpen3DStudio?: () => void;
+  onOpenShop?: () => void;
 }
 
 const GameGridCard: React.FC<{
@@ -156,6 +159,9 @@ export const WePlayHomeLobby: React.FC<WePlayHomeLobbyProps> = ({
   isAdmin,
   onOpenAdmin,
   onOpenTypingAcademy,
+  onOpenLiveLounge,
+  onOpen3DStudio,
+  onOpenShop,
 }) => {
   const frameItem = getFrameByVariant(user.frameType || 'standard');
   const vipCfg = getVipConfig(user.vipTier);
@@ -418,6 +424,20 @@ export const WePlayHomeLobby: React.FC<WePlayHomeLobbyProps> = ({
               <span>{user.accountType === 'gamer' ? 'Earn ₹10+ (Same ID)' : 'Dashboard'}</span>
             </button>
           )}
+          {onOpenShop && (
+            <button
+              type="button"
+              onClick={() => {
+                sound8D.play8DChime(580, 'click');
+                onOpenShop();
+              }}
+              className="btn-3d flex items-center space-x-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-gradient-to-r from-rose-500 to-amber-500 text-white text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap min-h-[34px] shadow-xs"
+              title="Rings, Relationship Tokens & Room Themes Shop"
+            >
+              <span>💍</span>
+              <span>Shop</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenVoiceRoom}
@@ -431,6 +451,33 @@ export const WePlayHomeLobby: React.FC<WePlayHomeLobbyProps> = ({
 
       {/* 4. SYMMETRICALLY LINED-UP GAMES GRID (EXACT SCREENSHOT LAYOUT) */}
       <div className="space-y-2.5">
+        {(onOpenLiveLounge || onOpen3DStudio) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {onOpenLiveLounge && (
+              <GameGridCard
+                title="Live Voice & Multiplayer"
+                gradient="from-[#0f172a] via-[#1d4ed8] to-[#0284c7]"
+                cornerTag="🔴 Live WebRTC"
+                cornerTagClass="bg-[#ffe500] text-[#212121]"
+                subLabel="Real Mic · Table & Public Chat"
+                onClick={onOpenLiveLounge}
+                characterVisual={<div className="text-4xl drop-shadow-md">🎙️</div>}
+              />
+            )}
+            {onOpen3DStudio && (
+              <GameGridCard
+                title="3D / 4D HD Body Studio"
+                gradient="from-[#be185d] via-[#9333ea] to-[#4f46e5]"
+                cornerTag="4K HD 3D"
+                cornerTagClass="bg-white text-[#212121]"
+                subLabel="Kiss · Hug · Fight · Joints"
+                onClick={onOpen3DStudio}
+                characterVisual={<div className="text-4xl drop-shadow-md">🎭</div>}
+              />
+            )}
+          </div>
+        )}
+
         {/* Full Width 1: Who's the Spy */}
         <GameGridCard
           title="Who's the Spy"
@@ -767,6 +814,26 @@ export const WePlayHomeLobby: React.FC<WePlayHomeLobbyProps> = ({
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-400" />
+                  </button>
+                )}
+
+                {onOpenShop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMeMenuModal(false);
+                      onOpenShop();
+                    }}
+                    className="w-full p-3 rounded-xl bg-gradient-to-r from-rose-50 to-amber-50 hover:from-rose-100 hover:to-amber-100 border border-rose-200 flex items-center justify-between text-left cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-base">💍</span>
+                      <div>
+                        <div className="text-xs font-black text-[#212121]">ESP PLAY Shop (Rings, Tokens &amp; Room Themes)</div>
+                        <div className="text-[10px] text-slate-500">सिल्वर/गोल्ड/डायमंड रिंग्स, रिलेशनशिप टोकन व थीम्स</div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-rose-500" />
                   </button>
                 )}
 

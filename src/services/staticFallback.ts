@@ -99,6 +99,7 @@ interface StaticDb {
   voiceRoomChat: Array<{ id: string; senderId: string; sender: string; senderRoll: string; text: string; isGift?: boolean; time: string; audioDataUrl?: string; audioDuration?: number; isVoiceNote?: boolean }>;
   customVoiceRooms: any[];
   directMessages?: DirectMessageRecord[];
+  customPlaylistTracks?: any[];
   adminSessions?: AdminSession[];
   terminatedAdminTokens?: string[];
 }
@@ -281,7 +282,7 @@ const DEFAULT_SETTINGS: PlatformSettings = {
   minWithdrawal: 50,
   defaultReferralCommissionRate: 0.40,
   blogReferenceUrl: 'https://emofi100.blogspot.com/2024/03/earning-service-platform-esp.html?m=1',
-  joiningFormUrl: 'https://docs.google.com/forms/d/e/1FAIpQLScqqyR1CDev8HEmpKaSzvRd1hcIERIIOP1qYWL1NaPV_9L-rg/viewform?usp=sf_link',
+  joiningFormUrl: '',
   bannerNotice: '🎉 Welcome to Earning System Platform (ESP)! Join starting at ₹10 & receive your Verified Member Digital ID Card!',
   homeSliderPhotos: [],
   swiSpecialAppLink: '',
@@ -1108,7 +1109,7 @@ function findUser(db: StaticDb, idOrUserId: string): UserProfile | undefined {
 }
 
 function verifyAdminPass(pass?: string): boolean {
-  return pass === 'admin123' || pass === 'ESP@Admin2026' || pass === 'ESP_Admin_9988#Secure' || pass === 'admin';
+  return pass === 'RAINAKSH' || pass === 'ESP@Admin2026' || pass === 'ESP_Admin_9988#Secure';
 }
 
 function createStaticUserSession(
@@ -3014,21 +3015,93 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   if (path === '/api/game/daily-lucky-spin' && method === 'POST') {
     const user = findUser(db, body.userId);
     if (!user) return { success: false, message: 'User not found' };
-    const SPIN_COST = 50;
-    if ((user.coins || 0) < SPIN_COST) {
-      return { success: false, code: 'INSUFFICIENT_COINS', requiredCoins: SPIN_COST, currentCoins: user.coins || 0, message: `स्पिन करने के लिए ${SPIN_COST} कॉइन्स आवश्यक हैं। आपके पास ${user.coins || 0} हैं।` };
+
+    const now = Date.now();
+    const cooldownMs = 24 * 60 * 60 * 1000;
+    if (user.lastDailySpin) {
+      const lastSpinTime = new Date(user.lastDailySpin).getTime();
+      if (!Number.isNaN(lastSpinTime)) {
+        const elapsed = now - lastSpinTime;
+        if (elapsed < cooldownMs) {
+          const remainingMs = cooldownMs - elapsed;
+          const hours = Math.floor(remainingMs / (1000 * 60 * 60));
+          const mins = Math.floor((remainingMs % (1000 * 60 * 60)) / (1000 * 60));
+          return {
+            success: false,
+            cooldownActive: true,
+            remainingMs,
+            message: `अगला स्पिन ${hours} घंटे ${mins} मिनट बाद उपलब्ध होगा। (24 घंटे में 1 बार)`,
+          };
+        }
+      }
     }
-    user.coins = (user.coins || 0) - SPIN_COST;
-    const prizes = [40, 25, 0, 120, 60, 0, 250, 75];
-    const idx = typeof body.targetSectorIndex === 'number' ? body.targetSectorIndex % prizes.length : Math.floor(Math.random() * prizes.length);
-    const coinsWon = prizes[idx];
-    user.coins = (user.coins || 0) + coinsWon;
-    user.gameXp = (user.gameXp || 0) + 25;
+
+    const SECTORS = [
+      { id: 0, title: '10 Coins', label: '🪙 +10 Coins', type: 'coins', value: 10, charms: 5, xp: 15, weight: 0.22 },
+      { id: 1, title: '25 Coins', label: '💰 +25 Coins', type: 'coins', value: 25, charms: 10, xp: 20, weight: 0.20 },
+      { id: 2, title: '50 Coins', label: '✨ +50 Coins', type: 'coins', value: 50, charms: 15, xp: 30, weight: 0.15 },
+      { id: 3, title: '100 Coins', label: '👑 +100 Coins', type: 'coins', value: 100, charms: 30, xp: 50, weight: 0.08 },
+      { id: 4, title: '15 Coins', label: '💎 +15 Coins', type: 'coins', value: 15, charms: 8, xp: 20, weight: 0.18 },
+      { id: 5, title: '40 Coins', label: '⚡ +40 Coins', type: 'coins', value: 40, charms: 15, xp: 25, weight: 0.10 },
+      { id: 6, title: '200 Jackpot', label: '🌟 +200 Coins', type: 'coins', value: 200, charms: 50, xp: 100, weight: 0.02 },
+      { id: 7, title: '75 Coins', label: '🎁 +75 Coins', type: 'coins', value: 75, charms: 20, xp: 40, weight: 0.05 },
+    ];
+
+    let sectorIndex = 0;
+    if (typeof body.targetSectorIndex === 'number') {
+      sectorIndex = Math.abs(Math.floor(body.targetSectorIndex)) % SECTORS.length;
+    } else {
+      let r = Math.random();
+      for (let i = 0; i < SECTORS.length; i++) {
+        r -= SECTORS[i].weight;
+        if (r <= 0) {
+          sectorIndex = i;
+          break;
+        }
+      }
+    }
+
+    const reward = SECTORS[sectorIndex];
+    const coinsWon = reward.value;
+    const balanceBefore = Number(user.coins || 0);
+    const nowIso = new Date(now).toISOString();
+
+    user.coins = balanceBefore + coinsWon;
+    user.totalCoinsWon = (user.totalCoinsWon || 0) + coinsWon;
+    user.charms = (user.charms || 0) + (reward.charms || 0);
+    user.gameXp = (user.gameXp || 0) + (reward.xp || 0);
     user.gameLevel = calculateLevelFromXp(user.gameXp);
-    user.lastDailySpin = new Date().toISOString();
+    user.lastDailySpin = nowIso;
+    (user as any).updatedAt = nowIso;
     trackStaticTask(user, 'game_played', 1);
+
+    pushStaticCoinTx(db, user, {
+      type: 'credit',
+      category: 'fortune_spin',
+      categoryLabel: 'डेली लकी स्पिन',
+      amount: coinsWon,
+      balanceBefore,
+      balanceAfter: user.coins,
+      description: `डेली लकी स्पिन रिवॉर्ड -> +${coinsWon} Coins (${reward.title})`,
+    });
+    const latestTransaction = db.coinTransactions?.[0] || null;
+
     saveDb(db);
-    return { success: true, sectorIndex: idx, coinsWon, coins: user.coins, newBalance: user.coins, user };
+    return {
+      success: true,
+      message: `बधाई हो! डेली लकी स्पिन से आपको +${coinsWon} Coins मिले! 🎉`,
+      reward,
+      sectorIndex,
+      coinsWon,
+      coins: user.coins,
+      charms: user.charms,
+      gameXp: user.gameXp,
+      gameLevel: user.gameLevel,
+      lastDailySpin: user.lastDailySpin,
+      transaction: latestTransaction,
+      newBalance: user.coins,
+      user,
+    };
   }
   if (path === '/api/game/recharge' && method === 'POST') {
     const user = findUser(db, body.userId);
@@ -3097,8 +3170,16 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (!user) return { success: false, message: 'User not found' };
     const cost = Number(body.coinCost) || 10;
     const qty = Math.max(1, Math.round(Number(body.quantity) || 1));
+    const streak = Math.max(1, Math.round(Number(body.comboStreak) || 1));
     if ((user.coins || 0) < cost) return { success: false, code: 'INSUFFICIENT_COINS', requiredCoins: cost, currentCoins: user.coins || 0, message: 'पर्याप्त कॉइन्स नहीं हैं!' };
     user.coins = (user.coins || 0) - cost;
+    let cashbackCoins = 0;
+    if (qty >= 10 || streak >= 2) {
+      const rate = qty >= 520 || streak >= 6 ? 0.15 : qty >= 99 || streak >= 4 ? 0.12 : qty >= 66 || streak >= 3 ? 0.1 : 0.08;
+      cashbackCoins = cost > 1 ? Math.min(cost - 1, Math.max(1, Math.floor(cost * rate))) : 0;
+      user.coins += cashbackCoins;
+    }
+    const cashbackMessage = cashbackCoins > 0 ? `🎁 Combo Coin Return! आपको +${cashbackCoins} Coins वापस मिले!` : '';
     user.totalCoinsSpent = (user.totalCoinsSpent || 0) + cost;
     const charmsVal = Number(body.charmValue) || 10;
     user.charms = (user.charms || 0) + Math.round(charmsVal * 0.2);
@@ -3188,7 +3269,37 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     }
     trackStaticTask(user, 'gift_sent', 1);
     saveDb(db);
-    return { success: true, coins: user.coins, charms: user.charms, giftRecord, user };
+    return { success: true, coins: user.coins, charms: user.charms, cashbackCoins, cashbackMessage, giftRecord, user };
+  }
+  if (path === '/api/media/playlist' && method === 'GET') {
+    return { success: true, tracks: db.customPlaylistTracks || [] };
+  }
+  if (path === '/api/media/playlist' && method === 'POST') {
+    if (!Array.isArray(db.customPlaylistTracks)) db.customPlaylistTracks = [];
+    const trk = {
+      id: `trk-${Date.now()}`,
+      title: String(body.title || 'Track'),
+      artist: String(body.artist || 'DJ'),
+      hindiCategory: String(body.hindiCategory || 'Uploaded'),
+      duration: String(body.duration || 'Audio'),
+      genre: body.genre || 'party',
+      bpm: Number(body.bpm) || 120,
+      coverGradient: 'from-emerald-500 via-teal-600 to-cyan-700',
+      visualTheme: 'neon_disco',
+      sourceType: body.sourceType || 'online_url',
+      audioUrl: body.audioUrl,
+      uploadedByUserId: body.userId,
+      createdAt: new Date().toISOString(),
+    };
+    db.customPlaylistTracks.unshift(trk);
+    saveDb(db);
+    return { success: true, track: trk, tracks: db.customPlaylistTracks };
+  }
+  if (path.startsWith('/api/media/playlist/') && method === 'DELETE') {
+    const tid = path.split('/').pop()?.split('?')[0];
+    db.customPlaylistTracks = (db.customPlaylistTracks || []).filter((t: any) => t.id !== tid);
+    saveDb(db);
+    return { success: true, tracks: db.customPlaylistTracks };
   }
   if (path.startsWith('/api/game/gift-history/')) {
     const uid = decodeURIComponent(path.split('/').pop() || '').toLowerCase();
@@ -4087,6 +4198,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
             existingUser.verifiedAt = String(raw.verifiedAt);
             touched = true;
           }
+          if (raw.rejectionReason !== undefined && raw.rejectionReason !== existingUser.rejectionReason) {
+            existingUser.rejectionReason = String(raw.rejectionReason || '');
+            touched = true;
+          }
+          if (raw.rejectedAt !== undefined && raw.rejectedAt !== existingUser.rejectedAt) {
+            existingUser.rejectedAt = String(raw.rejectedAt || '');
+            touched = true;
+          }
           (existingUser as any).updatedAt = String(raw.updatedAt || new Date().toISOString());
         }
         if (raw.workspaceState && typeof raw.workspaceState === 'object') {
@@ -4161,6 +4280,8 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
         vipRoomLabel: raw.vipRoomLabel ? String(raw.vipRoomLabel) : '',
         swiAppLink: raw.swiAppLink ? String(raw.swiAppLink) : undefined,
         swiAppNote: raw.swiAppNote ? String(raw.swiAppNote) : undefined,
+        rejectionReason: raw.rejectionReason ? String(raw.rejectionReason) : undefined,
+        rejectedAt: raw.rejectedAt ? String(raw.rejectedAt) : undefined,
         verifiedAt: raw.verifiedAt ? String(raw.verifiedAt) : undefined,
         roomAddress,
         personalRoomId: roomAddress,
@@ -4308,7 +4429,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     const user = findUser(db, uid);
     if (user) {
       user.status = body.status;
-      if (body.status === 'active') user.verifiedAt = new Date().toISOString();
+      if (body.status === 'active') {
+        user.verifiedAt = new Date().toISOString();
+        user.rejectionReason = '';
+        user.rejectedAt = '';
+      } else if (body.status === 'rejected') {
+        user.rejectionReason = String(body.rejectionReason || 'दस्तावेज़/भुगतान विवरण सत्यापित नहीं हो सके।').trim();
+        user.rejectedAt = new Date().toISOString();
+      }
       saveDb(db);
     }
     return { success: true, user };

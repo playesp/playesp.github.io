@@ -79,8 +79,9 @@ import { ReferralAnalytics } from '../components/ReferralAnalytics.tsx';
 import { TopReferrersWidget } from '../components/TopReferrersWidget.tsx';
 import { DailyTopEarners } from '../components/DailyTopEarners.tsx';
 import { TransactionHistory } from '../components/TransactionHistory.tsx';
-import { FRAME_CATALOG, VIP_TIERS } from '../config/economy.ts';
+import { FRAME_CATALOG, VIP_TIERS, getXpProgressInLevel } from '../config/economy.ts';
 import { getPlanVisualTheme } from '../config/planThemes.ts';
+import { getLevelVisualTheme } from '../config/levelThemes.ts';
 import { showToast } from '../services/toast.ts';
 import { UserProfileSheetModal, type RichProfileData } from '../components/UserProfileSheetModal.tsx';
 import { FacebookPhotoCropModal } from '../components/FacebookPhotoCropModal.tsx';
@@ -1278,58 +1279,88 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
 
-            {/* Game Level & XP Card */}
-            <div className="bg-white rounded-md p-4 sm:p-5 border border-slate-200 space-y-3 shadow-2xs">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <div className="w-8 h-8 rounded bg-blue-50 text-[#2874f0] flex items-center justify-center border border-blue-200">
-                    <Trophy className="w-4 h-4" />
+            {/* Game Level & XP Card (Level-Based Profile Tier Setup) */}
+            {(() => {
+              const xpInfo = getXpProgressInLevel(user.gameXp || 0);
+              const activeLevel = user.gameLevel || xpInfo.level || 1;
+              const levelTheme = getLevelVisualTheme(activeLevel);
+              return (
+                <div
+                  className={`bg-gradient-to-b ${levelTheme.headerGradient} rounded-md p-4 sm:p-5 border ${levelTheme.cardBorder} space-y-3 shadow-2xs`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-lg bg-gradient-to-br ${levelTheme.ringGradient} text-white flex items-center justify-center shadow-xs text-base shrink-0`}
+                      >
+                        {levelTheme.icon}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-xs sm:text-sm font-extrabold text-[#212121] truncate">
+                          {levelTheme.tierName}
+                        </h3>
+                        <p className={`text-[11px] font-semibold truncate ${levelTheme.accentText}`}>
+                          {levelTheme.hindiTitle}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-black ${levelTheme.accentText} bg-white/90 px-2.5 py-0.5 rounded border ${levelTheme.accentBorder} tabular-nums shrink-0`}
+                    >
+                      LVL {activeLevel}
+                    </span>
                   </div>
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-extrabold text-[#212121]">Game Level &amp; XP</h3>
-                    <p className="text-[11px] text-slate-500">Level {user.gameLevel || 1} Member</p>
+
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between text-[11px] text-slate-600 tabular-nums">
+                      <span>
+                        Total XP: <strong className="text-[#212121]">{user.gameXp || 0} XP</strong>
+                      </span>
+                      <span>
+                        Level Progress: <strong className={levelTheme.accentText}>{xpInfo.currentLevelXp}/{xpInfo.nextLevelXpRequired} XP</strong>
+                      </span>
+                    </div>
+                    <div className={`w-full bg-white/95 rounded-full h-2 overflow-hidden border ${levelTheme.accentBorder}`}>
+                      <div
+                        className={`bg-gradient-to-r ${levelTheme.progressGradient} h-full rounded-full transition-all duration-500`}
+                        style={{ width: `${Math.min(100, Math.max(4, xpInfo.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {levelTheme.perks.map((perk) => (
+                      <span
+                        key={perk}
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded bg-white/85 border ${levelTheme.accentBorder} ${levelTheme.accentText}`}
+                      >
+                        {perk}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-[11px] text-slate-600">
+                      {levelTheme.nextTierHint}
+                    </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => setActiveTab('gift_history')}
+                        className="px-2.5 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition cursor-pointer"
+                      >
+                        Gift History
+                      </button>
+                      <button
+                        onClick={() => setActiveTab('coins_ledger')}
+                        className="px-2.5 py-1 text-[11px] font-bold text-[#2874f0] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition cursor-pointer"
+                      >
+                        Coins Ledger
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <span className="text-xs font-bold text-[#2874f0] bg-blue-50 px-2.5 py-0.5 rounded border border-blue-200">
-                  LVL {user.gameLevel || 1}
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-[11px] text-slate-600">
-                  <span>Current XP: <strong className="text-[#212121]">{user.gameXp || 0} XP</strong></span>
-                  <span>Next: <strong className="text-[#388e3c]">{((user.gameLevel || 1) * 200)} XP</strong></span>
-                </div>
-                <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden border border-slate-200">
-                  <div
-                    className="bg-[#2874f0] h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${Math.min(100, Math.max(4, (((user.gameXp || 0) % 200) / 200) * 100))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
-                <p className="text-[11px] text-slate-500">
-                  केवल वेरिफाइड रियल टास्क (+5 Coins व EXP) पूर्ण करने पर EXP और लेवल बढ़ता है
-                </p>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={() => setActiveTab('gift_history')}
-                    className="px-2.5 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition cursor-pointer"
-                  >
-                    Gift History
-                  </button>
-                  <button
-                    onClick={() => setActiveTab('coins_ledger')}
-                    className="px-2.5 py-1 text-[11px] font-bold text-[#2874f0] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition cursor-pointer"
-                  >
-                    Coins Ledger
-                  </button>
-                </div>
-              </div>
-            </div>
+              );
+            })()}
           </div>
 
           <div className="lg:col-span-2 space-y-5">

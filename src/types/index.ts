@@ -578,6 +578,8 @@ export interface ChatRoom {
   avatar?: string;
   createdById?: string;
   membersCount: number;
+  memberIds?: string[];
+  isFriendGroup?: boolean;
   lastMessage?: string;
   lastMessageTime?: string;
 }
@@ -603,6 +605,46 @@ export interface UserContact {
   contactPhone: string;
   notes?: string;
   addedAt: string;
+}
+
+export interface FriendRequestRecord {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  createdAt: string;
+  respondedAt?: string;
+}
+
+export interface FriendSummary {
+  userId: string;
+  gamingId: string;
+  username?: string;
+  fullName: string;
+  avatar: string;
+  isOnline: boolean;
+  gameLevel: number;
+  charms: number;
+  coins?: number;
+  roomAddress?: string;
+  bio: string;
+  vipTier?: string;
+  frameType?: string;
+  clanName?: string;
+  lastActiveTime?: string;
+  isFriend: boolean;
+  requestStatus?: 'none' | 'outgoing_pending' | 'incoming_pending';
+  requestId?: string;
+}
+
+export interface FriendsHubPayload {
+  success: boolean;
+  onlineFriends: FriendSummary[];
+  allFriends: FriendSummary[];
+  incomingRequests: Array<FriendRequestRecord & { fromUser: FriendSummary }>;
+  outgoingRequests: Array<FriendRequestRecord & { toUser: FriendSummary }>;
+  suggestedUsers: FriendSummary[];
+  groupChats: Array<ChatRoom & { memberPreviews: Array<{ userId: string; fullName: string; avatar: string; isOnline: boolean }> }>;
 }
 
 // ===================== ESP PLAY GAMING ROOM, BONDS & FAMILY TYPES =====================

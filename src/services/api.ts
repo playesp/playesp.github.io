@@ -36,10 +36,11 @@ import type {
   PerGameStatSummary,
   UserGamingSummary,
   UserCompleteProfileBundle,
+  FriendsHubPayload,
 } from '../types/index.ts';
 import type { VoiceRoomTierId } from '../config/espSocialCatalog.ts';
 import type { TaskEventType, VipTierId } from '../config/economy.ts';
-import { handleStaticApiRequest, applyStaticCloudConfig } from './staticFallback.ts';
+import { handleStaticApiRequest, applyStaticCloudConfig, applyStaticPublicDirectory } from './staticFallback.ts';
 import {
   checkIdentityLocksInCloud,
   lookupUserIdByLockInCloud,
@@ -58,6 +59,7 @@ import {
   pushPlanUpgradeToCloud,
   pushPlatformConfigToFirestore,
   fetchPlatformConfigFromFirestore,
+  fetchPublicDirectoryFromFirestore,
   updateUserStatusInFirestore,
   pushPublicSponsorToCloud,
   fetchPublicSponsorFromCloud,
@@ -201,8 +203,14 @@ async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
       if (rct.includes('application/json')) {
         return remoteRes;
       }
+      if (!isKnownDynamicServerHost() && (remoteRes.status >= 400 || !rct.includes('application/json'))) {
+        remoteCloudOffline = true;
+      }
     } catch {
-      // Only use offline fallback if central backend is genuinely unreachable
+      // If external static host hits CORS/302 cookie-check block, short-circuit to Firestore + static fallback
+      if (!isKnownDynamicServerHost()) {
+        remoteCloudOffline = true;
+      }
     }
   }
 
@@ -1425,13 +1433,17 @@ export const api = {
     });
     const data = await res.json();
     if (data.success) {
+      const nextPass = newPassword.trim();
       const backups = readAllLocalBackupUsers().filter(u => u.userId.toLowerCase() === data.userId.toLowerCase());
       if (backups[0]) {
-        const nextUser = { ...backups[0], password: newPassword.trim(), updatedAt: new Date().toISOString() };
-        saveUserToLocalBackup(nextUser, newPassword.trim());
-        void pushDeviceSyncVault(nextUser, newPassword.trim()).catch(() => {});
+        const nextUser = { ...backups[0], password: nextPass, updatedAt: new Date().toISOString() };
+        saveUserToLocalBackup(nextUser, nextPass);
+        void pushDeviceSyncVault(nextUser, nextPass).catch(() => {});
+        void pushHistoryVault(nextUser, readLedgerCache(nextUser.userId), nextPass).catch(() => {});
       } else {
-        void pushDeviceSyncVault({ userId: data.userId, fullName: data.fullName, password: newPassword.trim() }, newPassword.trim()).catch(() => {});
+        const stubUser = { userId: data.userId, fullName: data.fullName, password: nextPass };
+        void pushDeviceSyncVault(stubUser, nextPass).catch(() => {});
+        void pushHistoryVault(stubUser, readLedgerCache(data.userId), nextPass).catch(() => {});
       }
       return data;
     }
@@ -1450,14 +1462,23 @@ export const api = {
         );
       });
       if (matched) {
-        const updated = { ...matched, password: newPassword.trim(), updatedAt: new Date().toISOString() };
-        saveUserToLocalBackup(updated, newPassword.trim());
-        void pushDeviceSyncVault(updated, newPassword.trim()).catch(() => {});
+        const nextPass = newPassword.trim();
+        const updated = { ...matched, password: nextPass, updatedAt: new Date().toISOString() };
+        saveUserToLocalBackup(updated, nextPass);
+        const ledgerSnap = readLedgerCache(updated.userId);
+        void pushDeviceSyncVault(updated, nextPass).catch(() => {});
+        void pushHistoryVault(updated, ledgerSnap, nextPass).catch(() => {});
         try {
           await apiFetch('/api/auth/restore-account', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user: updated, password: newPassword.trim(), forceCloudMerge: true, updatePasswordFromVault: true }),
+            body: JSON.stringify({
+              user: updated,
+              password: nextPass,
+              forceCloudMerge: true,
+              updatePasswordFromVault: true,
+              ...ledgerSnap,
+            }),
           });
         } catch {}
         return {
@@ -2668,6 +2689,52 @@ export const api = {
     const data = await res.json();
     if (data.user) this.setStoredUser(data.user);
     return data;
+  },
+
+  async getFriendsHub(userId: string, q = ''): Promise<FriendsHubPayload> {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    const res = await apiFetch(`/api/friends/hub/${encodeURIComponent(userId)}${qs}`);
+    return await res.json();
+  },
+
+  async sendFriendRequest(fromUserId: string, targetUserId: string) {
+    const res = await apiFetch('/api/friends/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fromUserId, targetUserId }),
+    });
+    const data = await res.json();
+    if (data.user) this.setStoredUser(data.user);
+    return data;
+  },
+
+  async respondFriendRequest(userId: string, requestId: string, action: 'accept' | 'reject') {
+    const res = await apiFetch('/api/friends/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, requestId, action }),
+    });
+    const data = await res.json();
+    if (data.user) this.setStoredUser(data.user);
+    return data;
+  },
+
+  async createFriendGroup(payload: { userId: string; name: string; description?: string; memberIds?: string[] }) {
+    const res = await apiFetch('/api/friends/groups/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return await res.json();
+  },
+
+  async inviteToFriendGroup(roomId: string, memberIds: string[]) {
+    const res = await apiFetch(`/api/friends/groups/${encodeURIComponent(roomId)}/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberIds }),
+    });
+    return await res.json();
   },
 
   async getBots() {
@@ -4219,6 +4286,19 @@ export const api = {
     return readAllLocalBackupUsers();
   },
 
+  async hydratePublicDirectoryFromCloud(): Promise<boolean> {
+    try {
+      const dir = await fetchPublicDirectoryFromFirestore(true);
+      if (dir && Array.isArray(dir.players) && dir.players.length > 0) {
+        applyStaticPublicDirectory(dir.players, dir.rooms);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  },
+
   async syncLocalBackupsToCloudBridge(): Promise<number> {
     if (typeof window === 'undefined') return 0;
     const allLocal = readAllLocalBackupUsers();
@@ -4239,6 +4319,10 @@ export const api = {
       if (!u?.userId) continue;
       if (pushedSet.has(u.userId.toLowerCase())) continue;
       const ok = await pushRegistrationToCloudBridge(u, u.registeredFromHost || host);
+      void pushPublicSponsorToCloud(u).catch(() => {});
+      if (u.password) {
+        void pushHistoryVault(u, readLedgerCache(u.userId), u.password).catch(() => {});
+      }
       if (ok) {
         pushedSet.add(u.userId.toLowerCase());
         newlyPushed++;

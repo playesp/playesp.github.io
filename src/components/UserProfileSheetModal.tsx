@@ -36,7 +36,8 @@ import { api } from '../services/api.ts';
 import { syncUserToFirestore } from '../services/firebase.ts';
 import { showToast } from '../services/toast.ts';
 import { AvatarFrame, type FrameVariant } from './AvatarFrame.tsx';
-import { getFrameByVariant, getVipConfig } from '../config/economy.ts';
+import { getFrameByVariant, getVipConfig, getXpProgressInLevel } from '../config/economy.ts';
+import { getLevelVisualTheme } from '../config/levelThemes.ts';
 import { FacebookPhotoCropModal } from './FacebookPhotoCropModal.tsx';
 import { GiftWallModal, type GiftWallEntry } from './GiftWallModal.tsx';
 import { GiftHistoryView } from './GiftHistoryView.tsx';
@@ -545,14 +546,19 @@ export const UserProfileSheetModal: React.FC<UserProfileSheetModalProps> = ({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full relative flex items-center justify-center bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950">
-                    <img
-                      src={displayAvatar}
-                      alt={displayData.fullName}
-                      className="w-full h-full object-cover opacity-55 scale-105"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
-                  </div>
+                  (() => {
+                    const sheetLevelTheme = getLevelVisualTheme(displayData.gameLevel || 1);
+                    return (
+                      <div className={`w-full h-full relative flex items-center justify-center bg-gradient-to-br ${sheetLevelTheme.coverGradient}`}>
+                        <img
+                          src={displayAvatar}
+                          alt={displayData.fullName}
+                          className="w-full h-full object-cover opacity-50 scale-105"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
+                      </div>
+                    );
+                  })()
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/45 pointer-events-none" />
 
@@ -812,6 +818,49 @@ export const UserProfileSheetModal: React.FC<UserProfileSheetModalProps> = ({
                     <span>{displayData.clanName || 'ESP Club'}</span>
                   </span>
                 </div>
+
+                {/* Level-Based Profile Tier Banner & XP Progress */}
+                {(() => {
+                  const xpInfo = getXpProgressInLevel(displayData.gameXp || 0);
+                  const activeLevel = displayData.gameLevel || xpInfo.level || 1;
+                  const levelTheme = getLevelVisualTheme(activeLevel);
+                  return (
+                    <div
+                      className={`rounded-xl bg-gradient-to-r ${levelTheme.headerGradient} border ${levelTheme.cardBorder} p-2.5 space-y-2`}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm">{levelTheme.icon}</span>
+                          <span className={`text-[11px] font-black ${levelTheme.accentText}`}>
+                            {levelTheme.badgeLabel}
+                          </span>
+                          <span className="text-[11px] font-semibold text-slate-600 truncate">
+                            • {levelTheme.hindiTitle}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-bold text-slate-600 tabular-nums">
+                          {xpInfo.currentLevelXp}/{xpInfo.nextLevelXpRequired} EXP
+                        </span>
+                      </div>
+                      <div className={`w-full h-1.5 rounded-full bg-white border ${levelTheme.accentBorder} overflow-hidden`}>
+                        <div
+                          className={`h-full bg-gradient-to-r ${levelTheme.progressGradient} rounded-full transition-all`}
+                          style={{ width: `${Math.max(5, xpInfo.percent)}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate-600">
+                        {levelTheme.perks.map((perk) => (
+                          <span
+                            key={perk}
+                            className={`px-2 py-0.5 rounded bg-white/90 border ${levelTheme.accentBorder} ${levelTheme.accentText}`}
+                          >
+                            {perk}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Row 3: ID Copy, Symbol-Free Room ID & Friends Counter */}
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pb-2 border-b border-slate-100">

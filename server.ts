@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { attachLiveRealtimeEngine } from './server/liveRealtimeEngine.ts';
+import { syncAllDatabaseToFirestore, scheduleUserFirestoreSync } from './server/firestoreSync.ts';
 import type { 
   UserProfile, 
   ServiceItem, 
@@ -43,6 +44,8 @@ import type {
   JoinedRoomRecord,
   PerGameStatSummary,
   UserGamingSummary,
+  FriendRequestRecord,
+  FriendSummary,
 } from './src/types/index.ts';
 import {
   FRAME_CATALOG,
@@ -241,6 +244,7 @@ interface Database {
   }>;
   publicLoungeChat?: LiveChannelChatMessage[];
   customPlaylistTracks?: MediaPlaylistTrack[];
+  friendRequests?: FriendRequestRecord[];
   adminMasterKey: string;
   adminSessions?: AdminSession[];
   terminatedAdminTokens?: string[];
@@ -1326,12 +1330,8 @@ function normalizeUserRecord(u: any): UserProfile {
   return u;
 }
 
-function loadDatabase(): Database {
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      const content = fs.readFileSync(DB_FILE, 'utf-8');
-      const data = JSON.parse(content);
-      data.services = DEFAULT_SERVICES;
+function hydrateLoadedDbObject(data: any): Database {
+  data.services = DEFAULT_SERVICES;
       const envAdminPass = process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH';
       if (!data.adminMasterKey || data.adminMasterKey === 'ESP_Admin_9988#Secure') {
         data.adminMasterKey = envAdminPass;
@@ -1383,11 +1383,28 @@ function loadDatabase(): Database {
       if (!Array.isArray(data.families)) data.families = [];
       if (!Array.isArray(data.giftHistory)) data.giftHistory = [];
       if (!Array.isArray(data.directMessages)) data.directMessages = [];
-      if (!Array.isArray(data.adminSessions)) data.adminSessions = [];
-      if (!Array.isArray(data.terminatedAdminTokens)) data.terminatedAdminTokens = [];
-      return data;
+  if (!Array.isArray(data.adminSessions)) data.adminSessions = [];
+  if (!Array.isArray(data.terminatedAdminTokens)) data.terminatedAdminTokens = [];
+  return data;
+}
+
+function loadDatabase(): Database {
+  const backupFile = DB_FILE.replace(/\.json$/i, '.backup.json');
+  for (const candidateFile of [DB_FILE, backupFile]) {
+    if (!fs.existsSync(candidateFile)) continue;
+    try {
+      const content = fs.readFileSync(candidateFile, 'utf-8');
+      const parsed = JSON.parse(content);
+      if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
+        const hydrated = hydrateLoadedDbObject(parsed);
+        if (candidateFile === backupFile) {
+          console.warn('⚠️ Primary DB missing/corrupt; restored database cleanly from esp_db.backup.json');
+          saveDatabase(hydrated);
+        }
+        return hydrated;
+      }
     } catch (e) {
-      console.error('Failed to parse database file, resetting to clean defaults', e);
+      console.error(`Failed to parse database file (${candidateFile}):`, e);
     }
   }
 
@@ -1515,9 +1532,16 @@ function loadDatabase(): Database {
 
 function saveDatabase(database: Database) {
   try {
+    const payload = JSON.stringify(database, null, 2);
     const tmpFile = `${DB_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(database, null, 2), 'utf-8');
+    fs.writeFileSync(tmpFile, payload, 'utf-8');
     fs.renameSync(tmpFile, DB_FILE);
+    if (Array.isArray(database.users) && database.users.length >= 1) {
+      const backupFile = DB_FILE.replace(/\.json$/i, '.backup.json');
+      const backupTmp = `${backupFile}.tmp`;
+      fs.writeFileSync(backupTmp, payload, 'utf-8');
+      fs.renameSync(backupTmp, backupFile);
+    }
   } catch (e) {
     console.error('Failed to write database file atomically', e);
   }
@@ -2768,6 +2792,7 @@ app.post('/api/auth/register', (req, res) => {
     });
 
     saveDatabase(db);
+    scheduleUserFirestoreSync(db, newUser.userId);
 
     res.json({
       success: true,
@@ -2867,6 +2892,7 @@ app.post('/api/auth/login', (req, res) => {
   user.lastLogin = new Date().toISOString();
   user.isOnline = true;
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
 
   res.json({
     success: true,
@@ -2960,6 +2986,31 @@ app.post('/api/auth/restore-account', (req, res) => {
           if (backupUser.payoutUpiId !== undefined) existing.payoutUpiId = String(backupUser.payoutUpiId || '');
           if (backupUser.paymentAddress !== undefined) existing.paymentAddress = String(backupUser.paymentAddress || '');
           if (backupUser.clanName !== undefined) existing.clanName = String(backupUser.clanName || '');
+          if (backupUser.clanRole !== undefined) {
+            const r = String(backupUser.clanRole || 'Member');
+            existing.clanRole = (r === 'Leader' || r === 'Elder' || r === 'Member') ? r : 'Member';
+          }
+          if (backupUser.houseName !== undefined) existing.houseName = String(backupUser.houseName || '');
+          if (backupUser.birthday !== undefined) existing.birthday = String(backupUser.birthday || '');
+          if (backupUser.priceTag !== undefined) existing.priceTag = String(backupUser.priceTag || '');
+          if (typeof backupUser.showEspShowOnHome === 'boolean') existing.showEspShowOnHome = backupUser.showEspShowOnHome;
+          if (backupUser.familyId !== undefined) existing.familyId = String(backupUser.familyId || '');
+          if (backupUser.familyRole !== undefined) {
+            const fr = String(backupUser.familyRole || 'Member');
+            existing.familyRole = (fr === 'Founder' || fr === 'Vice Leader' || fr === 'Elder' || fr === 'Member') ? fr : 'Member';
+          }
+          if (Array.isArray(backupUser.unlockedRoomTiers) && backupUser.unlockedRoomTiers.length > 0) {
+            existing.unlockedRoomTiers = Array.from(new Set(['normal', ...backupUser.unlockedRoomTiers]));
+          }
+          if (Array.isArray(backupUser.claimedEventIds) && backupUser.claimedEventIds.length > 0) {
+            existing.claimedEventIds = Array.from(new Set([...(existing.claimedEventIds || []), ...backupUser.claimedEventIds]));
+          }
+          if (backupUser.receivedGifts && typeof backupUser.receivedGifts === 'object') {
+            existing.receivedGifts = { ...(existing.receivedGifts || {}), ...backupUser.receivedGifts };
+          }
+          if (Array.isArray(backupUser.activeRelationships) && backupUser.activeRelationships.length > 0) {
+            existing.activeRelationships = backupUser.activeRelationships;
+          }
           if (isTrustedVaultPasswordUpdate || (req.body?.updatePasswordFromVault && backupUser.password)) {
             existing.password = String(backupUser.password).trim();
           }
@@ -3049,6 +3100,7 @@ app.post('/api/auth/restore-account', (req, res) => {
       const sessionToken = sessionRes.sessionToken!;
       existing.lastLogin = new Date().toISOString();
       saveDatabase(db);
+      scheduleUserFirestoreSync(db, existing.userId);
       return res.json({
         success: true,
         restored: false,
@@ -3107,6 +3159,7 @@ app.post('/api/auth/restore-account', (req, res) => {
     ensurePersonalRoomForUser(db, restored);
     ensureUniqueIdentityIntegrity(db);
     saveDatabase(db);
+    scheduleUserFirestoreSync(db, restored.userId);
 
     res.json({
       success: true,
@@ -3520,6 +3573,7 @@ app.post('/api/auth/forget-password', (req, res) => {
     newValue: '******** (Reset via Forget Password)',
   });
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, verifiedUser.userId);
 
   res.json({
     success: true,
@@ -3964,6 +4018,7 @@ app.put('/api/user/:userId', (req, res) => {
 
   const sessionToken = req.headers['x-session-token'] as string;
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   const userToSend = {
     ...user,
     activeSessions: user.activeSessions?.map(s => ({
@@ -4125,6 +4180,10 @@ app.get('/api/admin/overview', (req, res) => {
     coinRecharges: (db.coinRecharges || []).slice(),
     contactMessages: (db.contactMessages || []).slice(),
     adminNotifications: (db.notifications || []).filter(n => n.userId === 'EMO-MOM-MMO').slice(0, 50),
+    coinTransactions: (db.coinTransactions || []).slice(0, 500),
+    giftHistory: (db.giftHistory || []).slice(0, 500),
+    gamePlayHistory: (db.gamePlayHistory || []).slice(0, 500),
+    rooms: getOrCreateRooms(db),
     services: db.services,
     settings: db.settings,
   });
@@ -4488,6 +4547,7 @@ app.post('/api/admin/import-cloud-users', (req, res) => {
 
   if (importedCount > 0 || updatedCount > 0) {
     saveDatabase(db);
+    void syncAllDatabaseToFirestore(db).catch(() => {});
   }
 
   res.json({
@@ -4672,6 +4732,7 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
   }
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
 
   res.json({
     success: true,
@@ -4711,6 +4772,7 @@ app.post('/api/admin/users/:userId/share-swi-app', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     message: `${user.fullName} (${user.userId}) के डैशबोर्ड में 3.3% ऐप लिंक सफलतापूर्वक शेयर किया गया!`,
@@ -5211,10 +5273,18 @@ app.get('/api/chat/rooms', (_req, res) => {
 });
 
 app.post('/api/chat/rooms', (req, res) => {
-  const { name, hindiName, description, category, createdById } = req.body;
+  const { name, hindiName, description, category, createdById, memberIds, isFriendGroup } = req.body;
   if (!name || !name.trim()) {
     return res.status(400).json({ success: false, message: 'Room name is required' });
   }
+
+  const normalizedMembers = Array.from(
+    new Set(
+      [createdById, ...(Array.isArray(memberIds) ? memberIds : [])]
+        .filter((x): x is string => Boolean(x && String(x).trim()))
+        .map(x => String(x).trim())
+    )
+  );
 
   const newRoom: ChatRoom = {
     id: `room-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -5223,7 +5293,9 @@ app.post('/api/chat/rooms', (req, res) => {
     description: description || 'Custom ESP Friend Group',
     category: category || 'group',
     createdById,
-    membersCount: 1,
+    membersCount: Math.max(1, normalizedMembers.length),
+    memberIds: normalizedMembers.length > 0 ? normalizedMembers : undefined,
+    isFriendGroup: Boolean(isFriendGroup),
     lastMessage: 'Group room created! Invite your friends to join.',
     lastMessageTime: 'Just now',
   };
@@ -5412,6 +5484,7 @@ app.post('/api/game/play', (req, res) => {
     });
 
     saveDatabase(db);
+    scheduleUserFirestoreSync(db, user.userId);
     return res.json({
       success: true,
       result: 'wager_placed',
@@ -5508,6 +5581,7 @@ app.post('/api/game/play', (req, res) => {
   (user as any).updatedAt = playRecord.playedAt;
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     result: isWin ? 'win' : 'loss',
@@ -5628,6 +5702,7 @@ app.post('/api/game/recharge', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     message: `पेमेंट UTR (${utr}) व स्क्रीनशॉट सबमिट हुआ! एडमिन सत्यापन के बाद +${baseCoins + bonus} सिक्के जुड़ेंगे।`,
@@ -5711,6 +5786,7 @@ app.post('/api/admin/coin-recharges/:id/approve', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     message: `सफलतापूर्वक ${user.fullName} (${user.userId}) के खाते में +${totalCoinsToAdd} सिक्के जोड़े गए!`,
@@ -5820,6 +5896,7 @@ app.post('/api/game/claim-win', (req, res) => {
   }
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     currentCoins: user.coins,
@@ -5905,6 +5982,7 @@ app.post('/api/game/daily-lucky-spin', (req, res) => {
   const latestTransaction = db.coinTransactions?.[0] || null;
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     message: `बधाई हो! डेली लकी स्पिन से आपको +${coinsWon} Coins मिले! 🎉`,
@@ -6095,6 +6173,7 @@ app.post('/api/game/daily-checkin', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   const hub = buildDailyHubPayload(user);
   res.json({
     success: true,
@@ -6161,6 +6240,7 @@ app.post('/api/game/daily-quiz', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   const hub = buildDailyHubPayload(user);
   res.json({
     success: true,
@@ -6267,6 +6347,7 @@ app.post('/api/game/skill-play', (req, res) => {
   if (db.gamePlayHistory.length > 3000) db.gamePlayHistory = db.gamePlayHistory.slice(0, 3000);
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   const hub = buildDailyHubPayload(user);
   res.json({
     success: true,
@@ -6333,6 +6414,7 @@ app.post('/api/game/buy-booster', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   const hub = buildDailyHubPayload(user);
   res.json({
     success: true,
@@ -6649,6 +6731,10 @@ app.post('/api/game/send-gift', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, sender.userId);
+  if (recipient && recipient.userId !== sender.userId) {
+    scheduleUserFirestoreSync(db, recipient.userId);
+  }
   const { password: _pwd, ...safeSender } = sender;
   res.json({
     success: true,
@@ -7978,6 +8064,7 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
     if (!room.audience.includes(user.userId)) room.audience.push(user.userId);
     const joinedRoomRecord = recordUserJoinedRoom(user, room);
     saveDatabase(db);
+    scheduleUserFirestoreSync(db, user.userId);
     return res.json({
       ...buildRoomDetailPayload(room, user.userId),
       user,
@@ -8004,6 +8091,7 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
   const joinedRoomRecord = recordUserJoinedRoom(user, room);
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     ...buildRoomDetailPayload(room, user.userId),
     user,
@@ -9243,6 +9331,391 @@ app.post('/api/friends/toggle', (req, res) => {
   });
 });
 
+// ======================== DEDICATED 4-PART FRIENDS HUB & GROUP CHAT API ========================
+function computeRealOnlineSet(database: Database): Set<string> {
+  const now = Date.now();
+  const onlineSet = new Set<string>();
+  (database.activitySessions || []).forEach(s => {
+    if (s.status === 'online' && now - new Date(s.lastHeartbeat).getTime() < 3 * 60 * 1000) {
+      onlineSet.add(String(s.userId).toLowerCase());
+    }
+  });
+  (database.users || []).forEach(u => {
+    if (u.isOnline && u.lastActiveTime && now - new Date(u.lastActiveTime).getTime() < 3 * 60 * 1000) {
+      onlineSet.add(u.userId.toLowerCase());
+    }
+  });
+  return onlineSet;
+}
+
+function buildFriendSummary(
+  u: UserProfile,
+  viewer: UserProfile | undefined,
+  onlineSet: Set<string>,
+  requests: FriendRequestRecord[]
+): FriendSummary {
+  const viewerFriends = new Set((viewer?.friendsList || []).map(id => id.toLowerCase()));
+  const isFriend = viewerFriends.has(u.userId.toLowerCase());
+  const outgoing = viewer
+    ? requests.find(
+        r =>
+          r.status === 'pending' &&
+          r.fromUserId.toLowerCase() === viewer.userId.toLowerCase() &&
+          r.toUserId.toLowerCase() === u.userId.toLowerCase()
+      )
+    : undefined;
+  const incoming = viewer
+    ? requests.find(
+        r =>
+          r.status === 'pending' &&
+          r.fromUserId.toLowerCase() === u.userId.toLowerCase() &&
+          r.toUserId.toLowerCase() === viewer.userId.toLowerCase()
+      )
+    : undefined;
+
+  return {
+    userId: u.userId,
+    gamingId: u.gamingId || `GAME-${u.userId}`,
+    username: u.username || '',
+    fullName: u.fullName,
+    avatar: u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.userId)}`,
+    isOnline: onlineSet.has(u.userId.toLowerCase()),
+    gameLevel: u.gameLevel || 1,
+    charms: u.charms || 0,
+    coins: u.coins || 0,
+    roomAddress: ensureUserRoomAddress(db, u),
+    bio: u.bio || `${u.chosenServiceCode || 'ESP'} Member`,
+    vipTier: u.vipTier || 'none',
+    frameType: u.frameType || 'standard',
+    clanName: u.clanName || 'Royal Warriors ESP',
+    lastActiveTime: u.lastActiveTime,
+    isFriend,
+    requestStatus: outgoing
+      ? 'outgoing_pending'
+      : incoming
+      ? 'incoming_pending'
+      : 'none',
+    requestId: outgoing?.id || incoming?.id,
+  };
+}
+
+app.get('/api/friends/hub/:userId', (req, res) => {
+  const viewer = db.users.find(
+    u => u.userId.toLowerCase() === String(req.params.userId).toLowerCase() || u.id === req.params.userId
+  );
+  if (!viewer) {
+    return res.status(404).json({ success: false, message: 'User not found' });
+  }
+  if (!Array.isArray(db.friendRequests)) db.friendRequests = [];
+  if (!Array.isArray(db.chatRooms)) db.chatRooms = DEFAULT_CHAT_ROOMS;
+
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const cleanHandleQ = q.replace(/^@+/, '');
+  const onlineSet = computeRealOnlineSet(db);
+  const friendIdsSet = new Set((viewer.friendsList || []).map(id => id.toLowerCase()));
+
+  const allFriends: FriendSummary[] = db.users
+    .filter(u => u.userId !== viewer.userId && friendIdsSet.has(u.userId.toLowerCase()))
+    .map(u => buildFriendSummary(u, viewer, onlineSet, db.friendRequests!))
+    .sort((a, b) => Number(b.isOnline) - Number(a.isOnline) || b.gameLevel - a.gameLevel);
+
+  const onlineFriends = allFriends.filter(f => f.isOnline);
+
+  const incomingRequests = db.friendRequests
+    .filter(r => r.status === 'pending' && r.toUserId.toLowerCase() === viewer.userId.toLowerCase())
+    .map(r => {
+      const from = db.users.find(u => u.userId.toLowerCase() === r.fromUserId.toLowerCase());
+      if (!from) return null;
+      return { ...r, fromUser: buildFriendSummary(from, viewer, onlineSet, db.friendRequests!) };
+    })
+    .filter(Boolean);
+
+  const outgoingRequests = db.friendRequests
+    .filter(r => r.status === 'pending' && r.fromUserId.toLowerCase() === viewer.userId.toLowerCase())
+    .map(r => {
+      const to = db.users.find(u => u.userId.toLowerCase() === r.toUserId.toLowerCase());
+      if (!to) return null;
+      return { ...r, toUser: buildFriendSummary(to, viewer, onlineSet, db.friendRequests!) };
+    })
+    .filter(Boolean);
+
+  const suggestedUsers = db.users
+    .filter(u => u.userId !== viewer.userId && !friendIdsSet.has(u.userId.toLowerCase()))
+    .filter(u => {
+      if (!q) return true;
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        u.userId.toLowerCase().includes(q) ||
+        (u.gamingId || '').toLowerCase().includes(q) ||
+        (cleanHandleQ !== '' && (u.username || '').toLowerCase().includes(cleanHandleQ))
+      );
+    })
+    .map(u => buildFriendSummary(u, viewer, onlineSet, db.friendRequests!))
+    .sort((a, b) => Number(b.isOnline) - Number(a.isOnline) || b.gameLevel - a.gameLevel)
+    .slice(0, 60);
+
+  const groupChats = db.chatRooms
+    .filter(r => {
+      if (r.isFriendGroup || (Array.isArray(r.memberIds) && r.memberIds.length > 0)) {
+        const members = (r.memberIds || []).map(id => id.toLowerCase());
+        return members.includes(viewer.userId.toLowerCase()) || r.createdById === viewer.userId;
+      }
+      return true;
+    })
+    .map(r => {
+      const memberIds = Array.isArray(r.memberIds) && r.memberIds.length > 0
+        ? r.memberIds
+        : db.users.slice(0, 6).map(u => u.userId);
+      const memberPreviews = memberIds
+        .map(id => db.users.find(u => u.userId.toLowerCase() === id.toLowerCase()))
+        .filter((u): u is UserProfile => Boolean(u))
+        .slice(0, 6)
+        .map(u => ({
+          userId: u.userId,
+          fullName: u.fullName,
+          avatar: u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.userId)}`,
+          isOnline: onlineSet.has(u.userId.toLowerCase()),
+        }));
+      const roomMsgs = (db.chatMessages || []).filter(m => m.roomId === r.id);
+      const latestMsg = roomMsgs[roomMsgs.length - 1];
+      return {
+        ...r,
+        membersCount: r.isFriendGroup ? memberIds.length : Math.max(r.membersCount || 0, db.users.length),
+        lastMessage: latestMsg?.text || r.lastMessage || 'Say hello to the group!',
+        lastMessageTime: latestMsg
+          ? new Date(latestMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : r.lastMessageTime || 'Active',
+        memberPreviews,
+      };
+    });
+
+  res.json({
+    success: true,
+    onlineFriends,
+    allFriends,
+    incomingRequests,
+    outgoingRequests,
+    suggestedUsers,
+    groupChats,
+  });
+});
+
+app.post('/api/friends/request', (req, res) => {
+  const { fromUserId, targetUserId } = req.body || {};
+  const sender = db.users.find(u => u.userId.toLowerCase() === String(fromUserId || '').toLowerCase() || u.id === fromUserId);
+  const cleanHandle = normalizeUsername(targetUserId);
+  const target = db.users.find(
+    u =>
+      u.userId.toLowerCase() === String(targetUserId || '').toLowerCase() ||
+      u.id === targetUserId ||
+      (cleanHandle && normalizeUsername(u.username) === cleanHandle)
+  );
+  if (!sender || !target) {
+    return res.status(404).json({ success: false, message: 'खिलाड़ी नहीं मिला।' });
+  }
+  if (sender.userId === target.userId) {
+    return res.status(400).json({ success: false, message: 'आप खुद को फ्रेंड रिक्वेस्ट नहीं भेज सकते।' });
+  }
+  if (!Array.isArray(sender.friendsList)) sender.friendsList = [];
+  if (!Array.isArray(target.friendsList)) target.friendsList = [];
+  if (!Array.isArray(db.friendRequests)) db.friendRequests = [];
+
+  if (sender.friendsList.includes(target.userId)) {
+    return res.json({ success: true, alreadyFriend: true, message: `${target.fullName} पहले से आपकी फ्रेंड लिस्ट में हैं!` });
+  }
+
+  // Check if target already sent an incoming pending request -> auto-accept mutually!
+  const reverseReq = db.friendRequests.find(
+    r => r.status === 'pending' && r.fromUserId === target.userId && r.toUserId === sender.userId
+  );
+  if (reverseReq) {
+    reverseReq.status = 'accepted';
+    reverseReq.respondedAt = new Date().toISOString();
+    sender.friendsList.push(target.userId);
+    if (!target.friendsList.includes(sender.userId)) target.friendsList.push(sender.userId);
+    sender.friendsCount = sender.friendsList.length;
+    target.friendsCount = target.friendsList.length;
+    incrementUserTaskProgress(sender, 'profile_completed', 1);
+    saveDatabase(db);
+    return res.json({
+      success: true,
+      autoAccepted: true,
+      message: `🤝 ${target.fullName} ने भी आपको रिक्वेस्ट भेजी थी — अब आप दोनों दोस्त हैं!`,
+      user: sender,
+    });
+  }
+
+  const existing = db.friendRequests.find(
+    r => r.status === 'pending' && r.fromUserId === sender.userId && r.toUserId === target.userId
+  );
+  if (existing) {
+    return res.json({ success: true, alreadyPending: true, message: `${target.fullName} को रिक्वेस्ट पहले ही भेजी जा चुकी है।` });
+  }
+
+  const newReq: FriendRequestRecord = {
+    id: `freq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    fromUserId: sender.userId,
+    toUserId: target.userId,
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  };
+  db.friendRequests.unshift(newReq);
+  db.notifications.unshift({
+    id: `notif-freq-${Date.now()}`,
+    userId: target.userId,
+    title: `🤝 ${sender.fullName} ने Friend Request भेजी!`,
+    message: `${sender.fullName} (${sender.username ? `@${sender.username}` : sender.userId}) आपसे दोस्त बनना चाहते हैं। Friends → Add Friend में Accept करें।`,
+    type: 'system',
+    date: new Date().toLocaleDateString('hi-IN'),
+    read: false,
+  });
+  saveDatabase(db);
+  res.json({
+    success: true,
+    request: newReq,
+    message: `✅ ${target.fullName} को Friend Request भेज दी गई!`,
+  });
+});
+
+app.post('/api/friends/respond', (req, res) => {
+  const { userId, requestId, action } = req.body || {};
+  const user = db.users.find(u => u.userId.toLowerCase() === String(userId || '').toLowerCase() || u.id === userId);
+  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!Array.isArray(db.friendRequests)) db.friendRequests = [];
+
+  const reqRec = db.friendRequests.find(r => r.id === requestId && r.toUserId === user.userId);
+  if (!reqRec) {
+    return res.status(404).json({ success: false, message: 'Friend request not found' });
+  }
+  const fromUser = db.users.find(u => u.userId === reqRec.fromUserId);
+  reqRec.status = action === 'accept' ? 'accepted' : 'rejected';
+  reqRec.respondedAt = new Date().toISOString();
+
+  if (action === 'accept' && fromUser) {
+    if (!Array.isArray(user.friendsList)) user.friendsList = [];
+    if (!Array.isArray(fromUser.friendsList)) fromUser.friendsList = [];
+    if (!user.friendsList.includes(fromUser.userId)) user.friendsList.push(fromUser.userId);
+    if (!fromUser.friendsList.includes(user.userId)) fromUser.friendsList.push(user.userId);
+    user.friendsCount = user.friendsList.length;
+    fromUser.friendsCount = fromUser.friendsList.length;
+    incrementUserTaskProgress(user, 'profile_completed', 1);
+    db.notifications.unshift({
+      id: `notif-facc-${Date.now()}`,
+      userId: fromUser.userId,
+      title: `🎉 ${user.fullName} ने आपकी Friend Request Accept की!`,
+      message: `अब आप दोनों Online Friends और Group Chat में साथ खेल सकते हैं।`,
+      type: 'system',
+      date: new Date().toLocaleDateString('hi-IN'),
+      read: false,
+    });
+  }
+  saveDatabase(db);
+  res.json({
+    success: true,
+    action,
+    message:
+      action === 'accept'
+        ? `🎉 ${fromUser?.fullName || 'Friend'} अब आपकी फ्रेंड लिस्ट में जुड़ गए!`
+        : 'Friend request अस्वीकार कर दी गई।',
+    user,
+  });
+});
+
+app.post('/api/friends/groups/create', (req, res) => {
+  const { userId, name, description, memberIds } = req.body || {};
+  const creator = db.users.find(u => u.userId.toLowerCase() === String(userId || '').toLowerCase() || u.id === userId);
+  if (!creator) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!name || !String(name).trim()) {
+    return res.status(400).json({ success: false, message: 'कृपया ग्रुप का नाम लिखें।' });
+  }
+
+  const validMemberIds = Array.from(
+    new Set([
+      creator.userId,
+      ...(Array.isArray(memberIds) ? memberIds : []).filter(id =>
+        db.users.some(u => u.userId === id)
+      ),
+    ])
+  );
+
+  const newGroup: ChatRoom = {
+    id: `fgrp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: String(name).trim(),
+    hindiName: String(name).trim(),
+    description: String(description || `${creator.fullName}'s Friends Group`).trim(),
+    category: 'group',
+    createdById: creator.userId,
+    membersCount: validMemberIds.length,
+    memberIds: validMemberIds,
+    isFriendGroup: true,
+    lastMessage: `${creator.fullName} ने ग्रुप बनाया (${validMemberIds.length} मेंबर्स)`,
+    lastMessageTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  };
+
+  if (!Array.isArray(db.chatRooms)) db.chatRooms = [];
+  db.chatRooms.unshift(newGroup);
+
+  if (!Array.isArray(db.chatMessages)) db.chatMessages = [];
+  db.chatMessages.push({
+    id: `msg-grp-${Date.now()}`,
+    roomId: newGroup.id,
+    senderId: creator.userId,
+    senderName: creator.fullName,
+    senderRollNumber: creator.userId,
+    senderAvatar: creator.avatar || '',
+    text: `🎉 "${newGroup.name}" ग्रुप चैट में सभी दोस्तों का स्वागत है!`,
+    createdAt: new Date().toISOString(),
+    likes: 0,
+  });
+
+  validMemberIds
+    .filter(id => id !== creator.userId)
+    .forEach(fid => {
+      db.notifications.unshift({
+        id: `notif-grp-${Date.now()}-${fid}`,
+        userId: fid,
+        title: `👥 ${creator.fullName} ने आपको ग्रुप "${newGroup.name}" में जोड़ा!`,
+        message: 'Friends → Group Chat में जाकर अपने दोस्तों के साथ लाइव चैट करें।',
+        type: 'system',
+        date: new Date().toLocaleDateString('hi-IN'),
+        read: false,
+      });
+    });
+
+  saveDatabase(db);
+  res.json({
+    success: true,
+    room: newGroup,
+    message: `✅ ग्रुप "${newGroup.name}" सफलतापूर्वक बन गया!`,
+  });
+});
+
+app.post('/api/friends/groups/:roomId/invite', (req, res) => {
+  const { roomId } = req.params;
+  const { memberIds } = req.body || {};
+  if (!Array.isArray(db.chatRooms)) db.chatRooms = [];
+  const room = db.chatRooms.find(r => r.id === roomId);
+  if (!room) return res.status(404).json({ success: false, message: 'Group not found' });
+
+  const merged = Array.from(
+    new Set([
+      ...(room.memberIds || []),
+      ...(Array.isArray(memberIds) ? memberIds : []).filter(id =>
+        db.users.some(u => u.userId === id)
+      ),
+    ])
+  );
+  room.memberIds = merged;
+  room.membersCount = merged.length;
+  room.isFriendGroup = true;
+  saveDatabase(db);
+  res.json({
+    success: true,
+    room,
+    message: `✅ ग्रुप में मेंबर्स अपडेट हो गए (${merged.length})!`,
+  });
+});
+
 app.get('/api/community/player-profile/:userId', (req, res) => {
   const { userId } = req.params;
   const cleanHandle = normalizeUsername(userId);
@@ -10165,6 +10638,7 @@ app.put('/api/admin/user/:userId/edit-details', (req, res) => {
   (user as any).updatedAt = now;
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({
     success: true,
     message: 'यूजर प्रोफाइल व कंट्रोल विवरण सफलतापूर्वक अपडेट हो गए!',
@@ -10204,6 +10678,7 @@ app.post('/api/user/:userId/avatar', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
   res.json({ success: true, message: 'प्रोफाइल फोटो सफलतापूर्वक अपडेट हो गई!', avatar: user.avatar, user });
 });
 
@@ -11368,6 +11843,7 @@ app.post('/api/admin/users/adjust-coins', (req, res) => {
   });
 
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, target.userId);
   res.json({
     success: true,
     message: `✅ ${target.fullName} (${target.userId}) को ${actionMode === 'credit' ? '+' : '-'}${coinDelta} Coins अपडेट! नया बैलेंस: ${after} 🪙`,
@@ -11610,6 +12086,7 @@ app.post('/api/admin/users/create', (req, res) => {
   db.users.push(newUser);
   ensurePersonalRoomForUser(db, newUser);
   saveDatabase(db);
+  scheduleUserFirestoreSync(db, newUser.userId);
 
   res.json({
     success: true,
@@ -11981,6 +12458,11 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 ESP Server + Live WebSocket Engine running on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      void syncAllDatabaseToFirestore(db).catch((err) => {
+        console.warn('[FirestoreAutoSync] Startup sync warning:', err?.message || err);
+      });
+    }, 1500);
   });
 }
 

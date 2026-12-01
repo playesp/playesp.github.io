@@ -449,6 +449,7 @@ function buildCloudRegistrationDoc(
     coins: nonNegativeNumber(userData.coins, 0),
     charms: nonNegativeNumber(userData.charms, 0),
     gameLevel: nonNegativeNumber(userData.gameLevel, 1),
+    gameXp: nonNegativeNumber(userData.gameXp, 0),
     vipTier,
     frameType: clampString(userData.frameType, 64) || 'standard',
     personalRoomId: roomNum,
@@ -765,20 +766,72 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
   const safeUserId = sanitizeFirestoreId(userData.userId);
   const nowIso = new Date().toISOString();
   const primaryVaultKey = await makeVaultKey(safeUserId, pass);
+  const vaultRef = doc(db, 'device_sync_vault', primaryVaultKey);
+  const existingVaultSnap = await getDoc(vaultRef).catch(() => null);
+  const existingVaultData =
+    existingVaultSnap && existingVaultSnap.exists() ? existingVaultSnap.data() : null;
+  const adminCaller = isVerifiedOwnerAdmin();
+
   const roomNum = clampString(userData.personalRoomId || userData.roomAddress, 24);
   const phone10 = normalizePhone10(userData.phone || '') || clampString(userData.phone, 24);
   const emailClean = clampString(String(userData.email || '').toLowerCase(), 150);
   const cleanUsername = safeUsernameForFirestore(userData.username);
+
+  const incomingStatus: 'pending' | 'active' | 'rejected' =
+    userData.status === 'active' || userData.status === 'rejected' ? userData.status : 'pending';
+  const safeStatus =
+    !adminCaller && existingVaultData && existingVaultData.status && existingVaultData.status !== 'active'
+      ? existingVaultData.status
+      : incomingStatus;
+
+  const safeGamingId =
+    !adminCaller && existingVaultData?.gamingId
+      ? String(existingVaultData.gamingId)
+      : clampString(userData.gamingId || `GM-${safeUserId}`, 64);
+  const safePersonalRoomId =
+    !adminCaller && existingVaultData?.personalRoomId
+      ? String(existingVaultData.personalRoomId)
+      : roomNum;
+  const safeRoomAddress =
+    !adminCaller && existingVaultData?.roomAddress
+      ? String(existingVaultData.roomAddress)
+      : roomNum;
+  const safeSponsorId =
+    !adminCaller && existingVaultData?.sponsorId
+      ? String(existingVaultData.sponsorId)
+      : clampString(userData.sponsorId, 64);
+  const safeRole: 'admin' | 'member' =
+    !adminCaller && existingVaultData?.role
+      ? (existingVaultData.role === 'admin' ? 'admin' : 'member')
+      : userData.role === 'admin'
+      ? 'admin'
+      : 'member';
+
+  const safeReceivedGifts: Record<string, any> = {};
+  if (userData.receivedGifts && typeof userData.receivedGifts === 'object') {
+    for (const [k, v] of Object.entries(userData.receivedGifts).slice(0, 80)) {
+      if (!v || typeof v !== 'object') continue;
+      const g = v as any;
+      safeReceivedGifts[clampString(k, 48)] = {
+        id: clampString(g.id || k, 48),
+        name: clampString(g.name || 'Gift', 80),
+        icon: clampString(g.icon || '🎁', 16),
+        count: nonNegativeNumber(g.count, 1),
+        coinCost: nonNegativeNumber(g.coinCost, 0),
+        charmValue: nonNegativeNumber(g.charmValue, 0),
+      };
+    }
+  }
 
   const canonicalPayload = {
     vaultKey: primaryVaultKey,
     isPointer: false,
     pointerTargetKey: '',
     userId: safeUserId,
-    gamingId: clampString(userData.gamingId || `GM-${safeUserId}`, 64),
-    personalRoomId: roomNum,
-    roomAddress: roomNum,
-    sponsorId: clampString(userData.sponsorId, 64),
+    gamingId: safeGamingId,
+    personalRoomId: safePersonalRoomId,
+    roomAddress: safeRoomAddress,
+    sponsorId: safeSponsorId,
     sponsorName: clampString(userData.sponsorName, 120),
     username: cleanUsername,
     fullName: clampString(userData.fullName, 120) || 'ESP Member',
@@ -792,9 +845,9 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
     joiningFee: nonNegativeNumber(userData.joiningFee, 0),
     joiningDate: clampString(userData.joiningDate, 32),
     paymentUtr: clampString(userData.paymentUtr, 64),
-    status: userData.status === 'active' || userData.status === 'rejected' ? userData.status : 'pending',
+    status: safeStatus,
     accountType: userData.accountType === 'gamer' ? 'gamer' : 'business',
-    role: userData.role === 'admin' ? 'admin' : 'member',
+    role: safeRole,
     balance: nonNegativeNumber(userData.balance, 0),
     totalEarnings: nonNegativeNumber(userData.totalEarnings, 0),
     referralEarnings: nonNegativeNumber(userData.referralEarnings, 0),
@@ -826,6 +879,28 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
       : ['default_dark'],
     roomTheme: clampString(userData.roomTheme, 64) || 'default_dark',
     clanName: clampString(userData.clanName, 100),
+    clanRole: clampString(userData.clanRole, 64) || 'Member',
+    houseName: clampString(userData.houseName, 120),
+    birthday: clampString(userData.birthday, 32),
+    priceTag: clampString(userData.priceTag, 64),
+    showEspShowOnHome: Boolean(userData.showEspShowOnHome),
+    receivedGifts: safeReceivedGifts,
+    activeRelationships: Array.isArray(userData.activeRelationships)
+      ? userData.activeRelationships.filter((r: unknown): r is Record<string, any> => Boolean(r && typeof r === 'object')).slice(0, 40)
+      : [],
+    familyId: clampString(userData.familyId, 64),
+    familyRole: clampString(userData.familyRole, 64) || 'Member',
+    unlockedRoomTiers: Array.isArray(userData.unlockedRoomTiers) && userData.unlockedRoomTiers.length > 0
+      ? userData.unlockedRoomTiers.filter((t: unknown): t is string => typeof t === 'string' && t.length > 0).slice(0, 20)
+      : ['normal'],
+    claimedEventIds: Array.isArray(userData.claimedEventIds)
+      ? userData.claimedEventIds.filter((e: unknown): e is string => typeof e === 'string' && e.length > 0).slice(0, 50)
+      : [],
+    friendsCount: Array.isArray(userData.friendsList)
+      ? userData.friendsList.length
+      : nonNegativeNumber(userData.friendsCount, 0),
+    visitorCount: nonNegativeNumber(userData.visitorCount, 0),
+    totalDaysPlayed: nonNegativeNumber(userData.totalDaysPlayed, 0),
     avatar: safeAvatarForFirestore(userData.avatar),
     coverPhoto: safeAvatarForFirestore(userData.coverPhoto),
     bio: clampString(userData.bio, 240),
@@ -861,14 +936,14 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
   };
 
   try {
-    await setDoc(doc(db, 'device_sync_vault', primaryVaultKey), canonicalPayload);
+    await setDoc(vaultRef, canonicalPayload);
     // Write alias pointers for phone, email, username, gamingId
     const aliases: string[] = [];
     if (phone10.length >= 10) aliases.push(phone10);
     if (emailClean.includes('@')) aliases.push(emailClean);
     if (cleanUsername && /^[a-z0-9]{3,24}$/.test(cleanUsername)) aliases.push(cleanUsername);
-    if (userData.gamingId && String(userData.gamingId).toLowerCase() !== safeUserId.toLowerCase()) {
-      aliases.push(String(userData.gamingId).trim().toLowerCase());
+    if (safeGamingId && safeGamingId.toLowerCase() !== safeUserId.toLowerCase()) {
+      aliases.push(safeGamingId.trim().toLowerCase());
     }
 
     await Promise.all(
@@ -1281,6 +1356,7 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
   if (userData.password) {
     void pushDeviceSyncVault(userData, userData.password);
   }
+  void pushPublicSponsorToCloud(userData);
 
   const ref = doc(db, 'cloud_registrations', payload.userId);
 
@@ -1288,6 +1364,9 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
     const existing = await getDoc(ref).catch(() => null);
     if (existing && existing.exists()) {
       void registerIdentityLocksInCloud(userData);
+      if (isVerifiedOwnerAdmin()) {
+        await setDoc(ref, payload, { merge: true }).catch(() => {});
+      }
       return true;
     }
 
@@ -1360,6 +1439,8 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
         dupErr.conflictField = conflict.conflictField;
         throw dupErr;
       }
+      // Lock doesn't belong to someone else — still ensure locks & vault sync
+      void registerIdentityLocksInCloud(userData);
     }
     return false;
   }
@@ -2198,6 +2279,111 @@ export async function fetchPublicProfilesFromFirestore() {
   }
 }
 
+function buildPublicDirectoryPlayersList(users: any[]) {
+  return (users || [])
+    .filter((u) => u && (u.userId || u.id))
+    .slice(0, 500)
+    .map((u) => ({
+      userId: clampString(u.userId || u.id, 64),
+      gamingId: clampString(u.gamingId || u.userId || '', 64),
+      username: safeUsernameForFirestore(u.username),
+      fullName: clampString(u.fullName, 120) || 'ESP Member',
+      avatar: safeAvatarForFirestore(u.avatar),
+      coverPhoto: safeAvatarForFirestore(u.coverPhoto),
+      gameLevel: nonNegativeNumber(u.gameLevel, 1),
+      gameXp: nonNegativeNumber(u.gameXp, 0),
+      coins: nonNegativeNumber(u.coins, 0),
+      charms: nonNegativeNumber(u.charms, 0),
+      vipTier:
+        u.vipTier === 'silver' || u.vipTier === 'gold' || u.vipTier === 'diamond' ? u.vipTier : 'none',
+      vipTitle: clampString(u.vipTitle, 64),
+      frameType: clampString(u.frameType, 64) || 'standard',
+      roomAddress: clampString(u.roomAddress || u.personalRoomId, 24),
+      personalRoomId: clampString(u.personalRoomId || u.roomAddress, 24),
+      isVipRoom: Boolean(u.isVipRoom),
+      vipRoomLabel: clampString(u.vipRoomLabel, 64),
+      houseName: clampString(u.houseName, 120),
+      clanName: clampString(u.clanName, 100),
+      clanRole: clampString(u.clanRole, 64),
+      chosenServiceCode: clampString(u.chosenServiceCode, 24),
+      chosenServiceName: clampString(u.chosenServiceName, 120),
+      accountType: u.accountType === 'gamer' ? 'gamer' : 'business',
+      status: u.status === 'active' || u.status === 'rejected' ? u.status : 'pending',
+      friendsCount: Array.isArray(u.friendsList) ? u.friendsList.length : nonNegativeNumber(u.friendsCount, 0),
+      totalGamesPlayed: nonNegativeNumber(u.totalGamesPlayed, 0),
+      totalGamesWon: nonNegativeNumber(u.totalGamesWon, 0),
+      bio: clampString(u.bio, 240),
+      location: clampString(u.location, 100),
+      gender: clampString(u.gender, 24),
+    }));
+}
+
+function buildPublicDirectoryRoomsList(rooms: any[]) {
+  return (rooms || [])
+    .filter((r) => r && (r.id || r.roomAddress))
+    .slice(0, 500)
+    .map((r) => ({
+      id: clampString(r.id || r.roomAddress, 64),
+      roomAddress: clampString(r.roomAddress || r.id, 24),
+      title: clampString(r.title, 160) || `Room #${r.roomAddress || '10001'}`,
+      topic: clampString(r.topic, 160),
+      category: clampString(r.category, 32),
+      hostUserId: clampString(r.hostUserId, 64),
+      hostName: clampString(r.hostName, 120),
+      isVipRoom: Boolean(r.isVipRoom),
+      vipRoomLabel: clampString(r.vipRoomLabel, 64),
+      roomTier: clampString(r.roomTier, 32) || 'normal',
+      roomCharms: nonNegativeNumber(r.roomCharms, 0),
+    }));
+}
+
+export async function pushPublicDirectoryToFirestore(users: any[], rooms?: any[]): Promise<boolean> {
+  if (!isVerifiedOwnerAdmin()) return false;
+  try {
+    const payload = {
+      configId: 'public_directory',
+      players: buildPublicDirectoryPlayersList(users),
+      ...(Array.isArray(rooms) ? { rooms: buildPublicDirectoryRoomsList(rooms) } : {}),
+      updatedAt: new Date().toISOString(),
+      updatedBy: auth.currentUser?.email || ADMIN_OWNER_EMAIL,
+    };
+    await setDoc(doc(db, 'platform_config', 'public_directory'), payload, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('pushPublicDirectoryToFirestore failed:', err);
+    return false;
+  }
+}
+
+export async function fetchPublicDirectoryFromFirestore(forceServer = false): Promise<{
+  players: any[];
+  rooms: any[];
+  updatedAt?: string;
+} | null> {
+  try {
+    const ref = doc(db, 'platform_config', 'public_directory');
+    let snap;
+    if (forceServer) {
+      try {
+        snap = await getDocFromServer(ref);
+      } catch {
+        snap = await getDoc(ref);
+      }
+    } else {
+      snap = await getDoc(ref);
+    }
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      players: Array.isArray(d?.players) ? d.players : [],
+      rooms: Array.isArray(d?.rooms) ? d.rooms : [],
+      updatedAt: d?.updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function syncAdminDatasetToFirestore(dataset: {
   users: any[];
   payouts?: any[];
@@ -2207,23 +2393,93 @@ export async function syncAdminDatasetToFirestore(dataset: {
   contactMessages?: any[];
   referrals?: any[];
   planUpgrades?: any[];
+  coinTransactions?: any[];
+  giftHistory?: any[];
+  gamePlayHistory?: any[];
+  rooms?: any[];
   settings?: any;
   services?: any[];
   homeSliderPhotos?: any[];
 }): Promise<{ syncedUsers: number; syncedPayouts: number; syncedGiftCards: number }> {
   let syncedUsers = 0;
+  const adminOk = isVerifiedOwnerAdmin();
+
+  const coinTxByUser = new Map<string, any[]>();
+  for (const tx of dataset.coinTransactions || []) {
+    if (!tx?.userId) continue;
+    const key = String(tx.userId).toLowerCase();
+    const list = coinTxByUser.get(key) || [];
+    list.push(tx);
+    coinTxByUser.set(key, list);
+  }
+
+  const giftsByUser = new Map<string, any[]>();
+  for (const g of dataset.giftHistory || []) {
+    if (g?.senderId) {
+      const k1 = String(g.senderId).toLowerCase();
+      const l1 = giftsByUser.get(k1) || [];
+      l1.push(g);
+      giftsByUser.set(k1, l1);
+    }
+    if (g?.recipientId && String(g.recipientId).toLowerCase() !== String(g.senderId || '').toLowerCase()) {
+      const k2 = String(g.recipientId).toLowerCase();
+      const l2 = giftsByUser.get(k2) || [];
+      l2.push(g);
+      giftsByUser.set(k2, l2);
+    }
+  }
+
+  const playsByUser = new Map<string, any[]>();
+  for (const p of dataset.gamePlayHistory || []) {
+    if (!p?.userId) continue;
+    const key = String(p.userId).toLowerCase();
+    const list = playsByUser.get(key) || [];
+    list.push(p);
+    playsByUser.set(key, list);
+  }
 
   for (const u of dataset.users || []) {
     try {
       await registerIdentityLocksInCloud(u);
       await pushPublicSponsorToCloud(u);
+      if (adminOk) {
+        const lockKeys = await computeIdentityLockKeys(u);
+        const regPayload = buildCloudRegistrationDoc(u, u.registeredFromHost, '', lockKeys);
+        await setDoc(doc(db, 'cloud_registrations', regPayload.userId), regPayload, { merge: true }).catch(() => {});
+      }
       if (u.password) {
         await pushDeviceSyncVault(u, u.password);
+        const uidKey = String(u.userId || '').toLowerCase();
+        await pushHistoryVault(
+          u,
+          {
+            coinTransactions: coinTxByUser.get(uidKey) || [],
+            giftHistory: giftsByUser.get(uidKey) || [],
+            gamePlayHistory: playsByUser.get(uidKey) || [],
+            joinedRooms: Array.isArray(u.joinedRooms) ? u.joinedRooms : [],
+          },
+          u.password
+        );
+      }
+      if (Array.isArray(u.joinedRooms)) {
+        for (const r of u.joinedRooms.slice(0, 20)) {
+          await pushJoinedRoomToCloud(u.userId, r).catch(() => {});
+        }
       }
       syncedUsers++;
     } catch {
       // ignore per-record failure
     }
+  }
+
+  for (const tx of (dataset.coinTransactions || []).slice(0, 120)) {
+    await pushCoinTransactionToCloud(tx).catch(() => {});
+  }
+  for (const g of (dataset.giftHistory || []).slice(0, 120)) {
+    await pushGiftHistoryToCloud(g).catch(() => {});
+  }
+  for (const p of (dataset.gamePlayHistory || []).slice(0, 120)) {
+    await pushGamePlayToCloud(p).catch(() => {});
   }
 
   for (const upg of dataset.planUpgrades || []) {
@@ -2246,6 +2502,13 @@ export async function syncAdminDatasetToFirestore(dataset: {
   }
   for (const rf of dataset.referrals || []) {
     await pushReferralToCloud(rf).catch(() => {});
+  }
+
+  if (adminOk) {
+    await pushPublicDirectoryToFirestore(dataset.users || [], dataset.rooms).catch(() => false);
+    if (dataset.settings || dataset.services || dataset.homeSliderPhotos) {
+      await pushPlatformConfigToFirestore(dataset.settings, dataset.services, dataset.homeSliderPhotos).catch(() => false);
+    }
   }
 
   return { syncedUsers, syncedPayouts: 0, syncedGiftCards: 0 };

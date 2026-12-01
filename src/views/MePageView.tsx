@@ -52,7 +52,8 @@ import type {
 import { api } from '../services/api.ts';
 import { syncUserToFirestore } from '../services/firebase.ts';
 import { showToast } from '../services/toast.ts';
-import { getVipConfig } from '../config/economy.ts';
+import { getVipConfig, getXpProgressInLevel } from '../config/economy.ts';
+import { getLevelVisualTheme } from '../config/levelThemes.ts';
 import { FacebookPhotoCropModal } from '../components/FacebookPhotoCropModal.tsx';
 import { AvatarCustomizerModal } from '../components/AvatarCustomizerModal.tsx';
 import { RelationshipBondsModal } from '../components/RelationshipBondsModal.tsx';
@@ -174,10 +175,12 @@ export const MePageView: React.FC<MePageViewProps> = ({
   const avatarSrc =
     user.avatar ||
     `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(user.userId)}`;
-  const level = user.gameLevel || 1;
-  const currentXp = user.gameXp || 0;
-  const xpIntoLevel = currentXp % 60;
-  const xpPercent = Math.min(100, Math.round((xpIntoLevel / 60) * 100));
+  const xpProgress = getXpProgressInLevel(user.gameXp || 0);
+  const level = user.gameLevel || xpProgress.level || 1;
+  const xpIntoLevel = xpProgress.currentLevelXp;
+  const xpRequired = xpProgress.nextLevelXpRequired;
+  const xpPercent = Math.min(100, xpProgress.percent);
+  const levelTheme = getLevelVisualTheme(level);
   const vipCfg = getVipConfig(user.vipTier);
 
   const giftEntries: GiftWallEntry[] = Object.values(user.receivedGifts || {}).map((g) => ({
@@ -321,9 +324,9 @@ export const MePageView: React.FC<MePageViewProps> = ({
       user.gender === 'female' ? 'Female' : user.gender === 'other' ? 'Other' : 'Male';
 
     return (
-      <div className="max-w-xl lg:max-w-2xl mx-auto w-full min-h-[82dvh] bg-[#f8fafc] pb-28">
+      <div className="w-full min-h-[calc(100dvh-115px)] bg-[#f8fafc] pb-4">
         {/* Sticky Clean White Header */}
-        <div className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 py-3.5 flex items-center justify-between">
+        <div className="sticky top-[50px] sm:top-[54px] z-20 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">
           <button
             type="button"
             onClick={() => setViewMode('me')}
@@ -700,7 +703,7 @@ export const MePageView: React.FC<MePageViewProps> = ({
     );
 
   return (
-    <div className="max-w-xl lg:max-w-2xl mx-auto w-full pb-28 space-y-3">
+    <div className="w-full pb-4 space-y-3">
       {user.isFrozen && (
         <div className="mx-3 mt-2 rounded-2xl bg-rose-50 border border-rose-300 px-4 py-3 flex items-start gap-2.5 text-rose-900 shadow-xs">
           <Ban className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
@@ -713,21 +716,46 @@ export const MePageView: React.FC<MePageViewProps> = ({
         </div>
       )}
 
-      {/* SOFT PASTEL PINK-TO-WHITE HEADER CARD */}
-      <div className="bg-gradient-to-b from-[#ffd9e4] via-[#ffedf2] to-white px-3 min-[380px]:px-4 pt-4 sm:pt-5 pb-4 sm:rounded-b-3xl shadow-2xs border-b border-rose-100 space-y-4 sm:space-y-5">
+      {/* LEVEL-BASED DISTINCT PROFILE SETUP HEADER CARD */}
+      <div
+        className={`bg-gradient-to-b ${levelTheme.headerGradient} px-3 min-[380px]:px-4 pt-4 sm:pt-5 pb-4 sm:rounded-b-3xl shadow-2xs border-b ${levelTheme.cardBorder} space-y-4 sm:space-y-5`}
+      >
+        {/* Level Tier Identity Strip */}
+        <div
+          className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/85 border ${levelTheme.accentBorder} shadow-2xs`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-sm shrink-0">{levelTheme.icon}</span>
+            <span className={`text-[10px] sm:text-[11px] font-black tracking-wide truncate ${levelTheme.accentText}`}>
+              {levelTheme.badgeLabel}
+            </span>
+            <span className="text-slate-300 hidden sm:inline">•</span>
+            <span className="text-[10px] font-bold text-slate-600 truncate hidden sm:inline">
+              {levelTheme.hindiTitle}
+            </span>
+          </div>
+          <span className="text-[10px] font-bold text-slate-500 shrink-0 truncate max-w-[165px]">
+            {levelTheme.perks[0]}
+          </span>
+        </div>
+
         {/* Clickable Profile Banner Row -> Opens Edit Profile (Screen 2) */}
         <button
           type="button"
           onClick={() => setViewMode('edit-profile')}
-          className="w-full flex items-center justify-between gap-2.5 sm:gap-3 text-left group cursor-pointer rounded-2xl p-1.5 -mx-1 hover:bg-white/50 transition"
+          className="w-full flex items-center justify-between gap-2.5 sm:gap-3 text-left group cursor-pointer rounded-2xl p-1.5 -mx-1 hover:bg-white/55 transition"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className="w-14 h-14 min-[380px]:w-16 min-[380px]:h-16 rounded-2xl bg-[#ffb3c6] border-2 border-white shadow-sm overflow-hidden shrink-0">
-              <img
-                src={avatarSrc}
-                alt={user.fullName}
-                className="w-full h-full object-cover"
-              />
+            <div
+              className={`w-14 h-14 min-[380px]:w-16 min-[380px]:h-16 rounded-2xl bg-gradient-to-br ${levelTheme.ringGradient} p-[2.5px] shadow-sm shrink-0`}
+            >
+              <div className="w-full h-full rounded-[13px] bg-white overflow-hidden">
+                <img
+                  src={avatarSrc}
+                  alt={user.fullName}
+                  className="w-full h-full object-cover"
+                />
+              </div>
             </div>
 
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -746,29 +774,31 @@ export const MePageView: React.FC<MePageViewProps> = ({
                   );
                 })()}
                 {user.username && (
-                  <span className="text-[10px] min-[380px]:text-[11px] font-bold text-rose-700 bg-white/80 px-2 py-0.5 rounded-full border border-rose-200 whitespace-nowrap">
+                  <span
+                    className={`text-[10px] min-[380px]:text-[11px] font-bold ${levelTheme.accentText} bg-white/90 px-2 py-0.5 rounded-md border ${levelTheme.accentBorder} whitespace-nowrap`}
+                  >
                     @{user.username}
                   </span>
                 )}
               </div>
 
-              {/* Level + EXP Progress Bar (Exact Screenshot Look: Lv.1 [====] 0/60) */}
-              <div className="flex items-center gap-2 max-w-[230px]">
-                <span className="text-[11px] font-black text-slate-700 shrink-0 tabular-nums">
+              {/* Level + EXP Progress Bar (Unified 100 XP Curve) */}
+              <div className="flex items-center gap-2 max-w-[240px]">
+                <span className={`text-[11px] font-black shrink-0 tabular-nums ${levelTheme.accentText}`}>
                   Lv.{level}
                 </span>
-                <div className="flex-1 h-2 rounded-full bg-white/90 border border-rose-200/70 overflow-hidden">
+                <div className={`flex-1 h-2 rounded-full bg-white/95 border ${levelTheme.accentBorder} overflow-hidden`}>
                   <div
-                    className="h-full bg-gradient-to-r from-rose-400 to-pink-500 rounded-full transition-all"
+                    className={`h-full bg-gradient-to-r ${levelTheme.progressGradient} rounded-full transition-all`}
                     style={{ width: `${Math.max(6, xpPercent)}%` }}
                   />
                 </div>
-                <span className="text-[10px] font-bold text-slate-500 shrink-0 tabular-nums">
-                  {xpIntoLevel}/60
+                <span className="text-[10px] font-bold text-slate-600 shrink-0 tabular-nums">
+                  {xpIntoLevel}/{xpRequired}
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px] font-bold text-slate-500">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px] font-bold text-slate-600">
                 <span className="font-mono">ID: {user.userId}</span>
                 <span>•</span>
                 <span className="tabular-nums">🪙 {(user.coins || 0).toLocaleString()}</span>
@@ -1170,7 +1200,7 @@ export const MePageView: React.FC<MePageViewProps> = ({
                     <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200">
                       <div className="text-[10px] font-bold text-indigo-800">Level / EXP</div>
                       <div className="text-xs font-black text-indigo-950 tabular-nums">
-                        Lv.{level} ({currentXp})
+                        Lv.{level} ({user.gameXp || 0})
                       </div>
                     </div>
                     <div className="p-2 rounded-xl bg-purple-50 border border-purple-200">

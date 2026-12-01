@@ -1228,7 +1228,7 @@ function matchesStaticIdentifier(u: UserProfile, rawIdentifier: string): boolean
 }
 
 function isStaticPasswordMatch(storedPassword: string | undefined, inputPassword: string): boolean {
-  if (!storedPassword) return true;
+  if (!storedPassword || !storedPassword.trim()) return false;
   const rawInput = String(inputPassword ?? '');
   if (storedPassword === rawInput) return true;
   const trimmedInput = rawInput.trim();
@@ -1511,6 +1511,173 @@ export function applyStaticCloudConfig(
     db.services = services;
     changed = true;
   }
+  if (changed) saveDb(db);
+}
+
+export function applyStaticPublicDirectory(players: any[], rooms?: any[]) {
+  if (!Array.isArray(players) || players.length === 0) return;
+  const db = getDb();
+  let changed = false;
+
+  for (const p of players) {
+    if (!p || !p.userId) continue;
+    const uid = String(p.userId).trim();
+    const existing = findUser(db, uid);
+    if (existing) {
+      if (p.fullName && p.fullName !== existing.fullName) {
+        existing.fullName = String(p.fullName);
+        changed = true;
+      }
+      if (p.username && p.username !== existing.username) {
+        existing.username = normalizeStaticUsername(p.username);
+        changed = true;
+      }
+      if (p.avatar && p.avatar !== existing.avatar) {
+        existing.avatar = String(p.avatar);
+        changed = true;
+      }
+      if (p.coverPhoto && p.coverPhoto !== existing.coverPhoto) {
+        existing.coverPhoto = String(p.coverPhoto);
+        changed = true;
+      }
+      if (typeof p.gameLevel === 'number' && p.gameLevel > (existing.gameLevel || 1)) {
+        existing.gameLevel = p.gameLevel;
+        changed = true;
+      }
+      if (typeof p.gameXp === 'number' && p.gameXp > (existing.gameXp || 0)) {
+        existing.gameXp = p.gameXp;
+        changed = true;
+      }
+      if (typeof p.coins === 'number' && Number.isFinite(p.coins) && p.coins >= 0 && !existing.password) {
+        existing.coins = p.coins;
+        changed = true;
+      }
+      if (typeof p.charms === 'number' && p.charms > (existing.charms || 0)) {
+        existing.charms = p.charms;
+        changed = true;
+      }
+      if (p.vipTier && ['none', 'silver', 'gold', 'diamond'].includes(p.vipTier) && p.vipTier !== existing.vipTier) {
+        existing.vipTier = p.vipTier;
+        changed = true;
+      }
+      if (p.frameType && p.frameType !== existing.frameType) {
+        existing.frameType = String(p.frameType);
+        changed = true;
+      }
+      if (p.roomAddress && /^\d{3,10}$/.test(String(p.roomAddress)) && !existing.roomAddress) {
+        existing.roomAddress = String(p.roomAddress);
+        existing.personalRoomId = String(p.roomAddress);
+        changed = true;
+      }
+      if (typeof p.isVipRoom === 'boolean' && p.isVipRoom !== existing.isVipRoom) {
+        existing.isVipRoom = p.isVipRoom;
+        changed = true;
+      }
+      if (p.vipRoomLabel !== undefined && p.vipRoomLabel !== existing.vipRoomLabel) {
+        existing.vipRoomLabel = String(p.vipRoomLabel || '');
+        changed = true;
+      }
+      if (p.houseName && p.houseName !== existing.houseName) {
+        existing.houseName = String(p.houseName);
+        changed = true;
+      }
+      if (p.clanName && p.clanName !== existing.clanName) {
+        existing.clanName = String(p.clanName);
+        changed = true;
+      }
+      if (p.status === 'active' || p.status === 'rejected') {
+        if (existing.status === 'pending' || !existing.password) {
+          existing.status = p.status;
+          changed = true;
+        }
+      }
+      ensureStaticPersonalRoom(db, existing);
+    } else {
+      const stub = normalizeStaticUser({
+        id: `usr-dir-${uid.toLowerCase()}`,
+        userId: uid,
+        gamingId: p.gamingId || uid,
+        username: p.username || '',
+        fullName: p.fullName || 'ESP Member',
+        phone: '',
+        email: '',
+        password: '',
+        avatar: p.avatar || '',
+        coverPhoto: p.coverPhoto || '',
+        gameLevel: Math.max(1, Number(p.gameLevel) || 1),
+        gameXp: Math.max(0, Number(p.gameXp) || 0),
+        coins: Math.max(0, Number(p.coins) || 0),
+        charms: Math.max(0, Number(p.charms) || 0),
+        vipTier: ['silver', 'gold', 'diamond'].includes(p.vipTier) ? p.vipTier : 'none',
+        vipTitle: p.vipTitle || '',
+        frameType: p.frameType || 'standard',
+        roomAddress: p.roomAddress || p.personalRoomId || '',
+        personalRoomId: p.personalRoomId || p.roomAddress || '',
+        isVipRoom: Boolean(p.isVipRoom),
+        vipRoomLabel: p.vipRoomLabel || '',
+        houseName: p.houseName || '',
+        clanName: p.clanName || 'Royal Warriors ESP',
+        clanRole: p.clanRole || 'Member',
+        chosenServiceCode: p.chosenServiceCode || 'GAME',
+        chosenServiceName: p.chosenServiceName || 'ESP GAMING & VOICE CLUB',
+        accountType: p.accountType === 'gamer' ? 'gamer' : 'business',
+        status: p.status === 'active' || p.status === 'rejected' ? p.status : 'active',
+        friendsCount: Math.max(0, Number(p.friendsCount) || 0),
+        totalGamesPlayed: Math.max(0, Number(p.totalGamesPlayed) || 0),
+        totalGamesWon: Math.max(0, Number(p.totalGamesWon) || 0),
+        bio: p.bio || '',
+        location: p.location || '',
+        gender: p.gender || '',
+        role: 'member',
+      });
+      db.users.push(stub);
+      ensureStaticPersonalRoom(db, stub);
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(rooms) && rooms.length > 0) {
+    if (!Array.isArray(db.customVoiceRooms)) db.customVoiceRooms = [];
+    for (const r of rooms) {
+      if (!r || (!r.id && !r.roomAddress)) continue;
+      const rId = String(r.id || r.roomAddress);
+      const rAddr = String(r.roomAddress || r.id);
+      const idx = db.customVoiceRooms.findIndex(
+        x => x.id.toLowerCase() === rId.toLowerCase() || String(x.roomAddress || '') === rAddr
+      );
+      if (idx === -1) {
+        db.customVoiceRooms.push({
+          id: rId,
+          roomAddress: rAddr,
+          title: r.title || `Room #${rAddr}`,
+          topic: r.topic || 'ESP Live Voice & Gaming Room',
+          category: (r.category || 'gaming') as any,
+          hostUserId: r.hostUserId || 'EMO-MOM-MMO',
+          hostName: r.hostName || 'ESP Host',
+          isVipRoom: Boolean(r.isVipRoom),
+          vipRoomLabel: r.vipRoomLabel || '',
+          roomTier: (r.roomTier || 'normal') as any,
+          roomCharms: Math.max(0, Number(r.roomCharms) || 0),
+          followers: [],
+          audience: [],
+          seats: Array.from({ length: 8 }, (_, i) => ({
+            seatNumber: i + 1,
+            seatNumberLabel: String(i + 1),
+            isMuted: false,
+            isSpeaking: false,
+            charms: 0,
+          })),
+          chatMessages: [],
+          createdAt: new Date().toISOString(),
+        });
+        changed = true;
+      } else if (typeof r.roomCharms === 'number' && r.roomCharms > (db.customVoiceRooms[idx].roomCharms || 0)) {
+        db.customVoiceRooms[idx].roomCharms = r.roomCharms;
+        changed = true;
+      }
+    }
+  }
+
   if (changed) saveDb(db);
 }
 
@@ -2034,11 +2201,15 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (!backup || !backup.userId) return { success: false, message: 'Invalid backup user' };
     let existing = findUser(db, backup.userId);
     if (!existing) {
-      existing = normalizeStaticUser({ ...backup });
+      existing = normalizeStaticUser({
+        ...backup,
+        ...(body.password ? { password: String(body.password).trim() } : {}),
+      });
       db.users.push(existing);
       ensureStaticPersonalRoom(db, existing);
       saveDb(db);
     } else {
+      const isStubWithoutPassword = !String(existing.password || '').trim();
       const isTrustedVaultPasswordUpdate = Boolean(
         body.forceCloudMerge &&
           body.updatePasswordFromVault &&
@@ -2048,6 +2219,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       );
       if (
         body.password !== undefined &&
+        !isStubWithoutPassword &&
         !isTrustedVaultPasswordUpdate &&
         String(existing.password || '').trim() !== String(body.password || '').trim()
       ) {
@@ -2057,14 +2229,16 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
           message: 'पासवर्ड मेल नहीं खा रहा (Password mismatch)। कृपया सही पासवर्ड दर्ज करें।',
         };
       }
-      if (body.forceCloudMerge) {
+      if (body.forceCloudMerge || isStubWithoutPassword) {
         const inTime = Date.parse(String(backup.updatedAt || backup.createdAt || '')) || 0;
         const curTime = Date.parse(String((existing as any).updatedAt || existing.lastLogin || existing.createdAt || '')) || 0;
         const statusPromoted = existing.status === 'pending' && (backup.status === 'active' || backup.status === 'rejected');
-        if (inTime >= curTime || statusPromoted || isTrustedVaultPasswordUpdate) {
+        if (inTime >= curTime || statusPromoted || isTrustedVaultPasswordUpdate || isStubWithoutPassword) {
           if (backup.status === 'active' || backup.status === 'pending' || backup.status === 'rejected') {
             existing.status = backup.status;
           }
+          if (backup.rejectionReason !== undefined) (existing as any).rejectionReason = String(backup.rejectionReason || '');
+          if (backup.rejectedAt !== undefined) (existing as any).rejectedAt = String(backup.rejectedAt || '');
           if (typeof backup.balance === 'number' && Number.isFinite(backup.balance)) existing.balance = Math.max(0, backup.balance);
           if (typeof backup.coins === 'number' && Number.isFinite(backup.coins)) existing.coins = Math.max(0, backup.coins);
           if (typeof backup.totalEarnings === 'number' && Number.isFinite(backup.totalEarnings)) existing.totalEarnings = Math.max(0, backup.totalEarnings);
@@ -2091,11 +2265,61 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
             existing.personalRoomId = String(backup.roomAddress);
           }
           if (backup.fullName) existing.fullName = String(backup.fullName);
+          if (backup.username) existing.username = normalizeStaticUsername(backup.username);
+          if (backup.phone) existing.phone = String(backup.phone);
+          if (backup.email) existing.email = String(backup.email);
+          if (backup.avatar) existing.avatar = String(backup.avatar);
+          if (backup.coverPhoto) existing.coverPhoto = String(backup.coverPhoto);
+          if (backup.bio !== undefined) existing.bio = String(backup.bio || '');
+          if (backup.gender !== undefined) existing.gender = String(backup.gender || '');
+          if (backup.location !== undefined) existing.location = String(backup.location || '');
           if (backup.payoutUpiId !== undefined) existing.payoutUpiId = String(backup.payoutUpiId || '');
           if (backup.paymentAddress !== undefined) existing.paymentAddress = String(backup.paymentAddress || '');
           if (backup.clanName !== undefined) existing.clanName = String(backup.clanName || '');
-          if (isTrustedVaultPasswordUpdate || (body.updatePasswordFromVault && backup.password)) {
-            existing.password = String(backup.password).trim();
+          if (backup.clanRole !== undefined) {
+            const r = String(backup.clanRole || 'Member');
+            existing.clanRole = (r === 'Leader' || r === 'Elder' || r === 'Member') ? r : 'Member';
+          }
+          if (backup.houseName !== undefined) existing.houseName = String(backup.houseName || '');
+          if (backup.birthday !== undefined) existing.birthday = String(backup.birthday || '');
+          if (backup.priceTag !== undefined) existing.priceTag = String(backup.priceTag || '');
+          if (typeof backup.showEspShowOnHome === 'boolean') existing.showEspShowOnHome = backup.showEspShowOnHome;
+          if (backup.familyId !== undefined) existing.familyId = String(backup.familyId || '');
+          if (backup.familyRole !== undefined) {
+            const fr = String(backup.familyRole || 'Member');
+            existing.familyRole = (fr === 'Founder' || fr === 'Vice Leader' || fr === 'Elder' || fr === 'Member') ? fr : 'Member';
+          }
+          if (Array.isArray(backup.unlockedRoomTiers) && backup.unlockedRoomTiers.length > 0) {
+            existing.unlockedRoomTiers = Array.from(new Set(['normal', ...backup.unlockedRoomTiers]));
+          }
+          if (Array.isArray(backup.claimedEventIds) && backup.claimedEventIds.length > 0) {
+            existing.claimedEventIds = Array.from(new Set([...(existing.claimedEventIds || []), ...backup.claimedEventIds]));
+          }
+          if (backup.receivedGifts && typeof backup.receivedGifts === 'object') {
+            existing.receivedGifts = { ...(existing.receivedGifts || {}), ...backup.receivedGifts };
+          }
+          if (Array.isArray(backup.activeRelationships) && backup.activeRelationships.length > 0) {
+            existing.activeRelationships = backup.activeRelationships;
+          }
+          if (typeof backup.totalGamesPlayed === 'number') existing.totalGamesPlayed = Math.max(existing.totalGamesPlayed || 0, backup.totalGamesPlayed);
+          if (typeof backup.totalGamesWon === 'number') existing.totalGamesWon = Math.max(existing.totalGamesWon || 0, backup.totalGamesWon);
+          if (typeof backup.totalGamesLost === 'number') existing.totalGamesLost = Math.max(existing.totalGamesLost || 0, backup.totalGamesLost);
+          if (typeof backup.totalCoinsWon === 'number') existing.totalCoinsWon = Math.max(existing.totalCoinsWon || 0, backup.totalCoinsWon);
+          if (typeof backup.totalCoinsSpent === 'number') existing.totalCoinsSpent = Math.max(existing.totalCoinsSpent || 0, backup.totalCoinsSpent);
+          if (typeof backup.visitorCount === 'number') existing.visitorCount = Math.max(existing.visitorCount || 0, backup.visitorCount);
+          if (typeof backup.totalDaysPlayed === 'number') existing.totalDaysPlayed = Math.max(existing.totalDaysPlayed || 0, backup.totalDaysPlayed);
+          if (Array.isArray(backup.friendsList) && backup.friendsList.length > 0) {
+            existing.friendsList = Array.from(new Set([...(existing.friendsList || []), ...backup.friendsList]));
+            existing.friendsCount = existing.friendsList.length;
+          }
+          if (typeof backup.isFrozen === 'boolean') existing.isFrozen = backup.isFrozen;
+          if (backup.frozenReason !== undefined) existing.frozenReason = String(backup.frozenReason || '');
+          if (backup.frozenAt !== undefined) existing.frozenAt = String(backup.frozenAt || '');
+          if (backup.lastDailySpin !== undefined) existing.lastDailySpin = String(backup.lastDailySpin || '');
+          if (backup.lastDailyCheckInDate !== undefined) existing.lastDailyCheckInDate = String(backup.lastDailyCheckInDate || '');
+          if (typeof backup.loginStreak === 'number') existing.loginStreak = Math.max(existing.loginStreak || 0, backup.loginStreak);
+          if (isTrustedVaultPasswordUpdate || isStubWithoutPassword || (body.updatePasswordFromVault && backup.password)) {
+            existing.password = String(backup.password || body.password || '').trim();
           }
           if (backup.workspaceState && typeof backup.workspaceState === 'object') {
             existing.workspaceState = backup.workspaceState;
@@ -2103,10 +2327,50 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
           (existing as any).updatedAt = backup.updatedAt || new Date().toISOString();
           normalizeStaticUser(existing);
           ensureStaticPersonalRoom(db, existing);
-          saveDb(db);
         }
       }
     }
+
+    const mergeListById = <T extends { id?: string }>(target: T[], incoming: T[], sortField: string, limitCount = 500) => {
+      const map = new Map<string, T>();
+      for (const item of [...incoming, ...target]) {
+        if (!item || !item.id) continue;
+        const k = String(item.id).toLowerCase();
+        if (!map.has(k)) map.set(k, item);
+      }
+      return Array.from(map.values())
+        .sort((a: any, b: any) => (Date.parse(String(b[sortField] || '')) || 0) - (Date.parse(String(a[sortField] || '')) || 0))
+        .slice(0, limitCount);
+    };
+
+    if (Array.isArray(body.coinTransactions) && body.coinTransactions.length > 0) {
+      db.coinTransactions = mergeListById(db.coinTransactions || [], body.coinTransactions, 'timestamp', 600);
+    }
+    if (Array.isArray(body.giftHistory) && body.giftHistory.length > 0) {
+      db.giftHistory = mergeListById(db.giftHistory || [], body.giftHistory, 'createdAt', 600);
+    }
+    if (Array.isArray(body.gamePlayHistory) && body.gamePlayHistory.length > 0) {
+      db.gamePlayHistory = mergeListById(db.gamePlayHistory || [], body.gamePlayHistory, 'playedAt', 600);
+    }
+    const incomingJoinedRooms = [
+      ...(Array.isArray(body.joinedRooms) ? body.joinedRooms : []),
+      ...(Array.isArray(backup.joinedRooms) ? backup.joinedRooms : []),
+    ];
+    if (incomingJoinedRooms.length > 0) {
+      const roomMap = new Map<string, JoinedRoomRecord>();
+      for (const r of [...(existing.joinedRooms || []), ...incomingJoinedRooms]) {
+        if (!r || !r.roomId) continue;
+        const k = String(r.roomId).toLowerCase();
+        const prev = roomMap.get(k);
+        if (!prev || Date.parse(r.lastVisitedAt || '') >= Date.parse(prev.lastVisitedAt || '')) {
+          roomMap.set(k, { ...r, visitCount: Math.max(r.visitCount || 1, prev?.visitCount || 1) });
+        }
+      }
+      existing.joinedRooms = Array.from(roomMap.values())
+        .sort((a, b) => (Date.parse(b.lastVisitedAt) || 0) - (Date.parse(a.lastVisitedAt) || 0))
+        .slice(0, 40);
+    }
+
     const resSess = createStaticUserSession(existing, body, body.preferredToken);
     if (resSess.limitReached) {
       return {
@@ -3118,6 +3382,143 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       user,
       targetFriendsCount: target.friendsCount,
     };
+  }
+  if (path.startsWith('/api/friends/hub/') && method === 'GET') {
+    const uid = decodeURIComponent(path.replace('/api/friends/hub/', '').split('?')[0]);
+    const viewer = findUser(db, uid);
+    if (!viewer) return { success: false, message: 'User not found' };
+    const reqs = ((db as any).friendRequests || []) as any[];
+    const q = (search.get('q') || '').trim().toLowerCase();
+    const cleanHandleQ = q.replace(/^@+/, '');
+    const friendSet = new Set((viewer.friendsList || []).map(x => x.toLowerCase()));
+    const mapUser = (u: UserProfile) => {
+      const outReq = reqs.find(r => r.status === 'pending' && r.fromUserId === viewer.userId && r.toUserId === u.userId);
+      const inReq = reqs.find(r => r.status === 'pending' && r.fromUserId === u.userId && r.toUserId === viewer.userId);
+      return {
+        userId: u.userId,
+        gamingId: u.gamingId || `GAME-${u.userId}`,
+        username: u.username || '',
+        fullName: u.fullName,
+        avatar: u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.userId)}`,
+        isOnline: Boolean(u.isOnline),
+        gameLevel: u.gameLevel || 1,
+        charms: u.charms || 0,
+        coins: u.coins || 0,
+        roomAddress: u.roomAddress || u.personalRoomId || '',
+        bio: u.bio || `${u.chosenServiceCode || 'ESP'} Member`,
+        vipTier: u.vipTier || 'none',
+        frameType: u.frameType || 'standard',
+        clanName: u.clanName || 'Royal Warriors ESP',
+        lastActiveTime: u.lastActiveTime,
+        isFriend: friendSet.has(u.userId.toLowerCase()),
+        requestStatus: outReq ? 'outgoing_pending' : inReq ? 'incoming_pending' : 'none',
+        requestId: outReq?.id || inReq?.id,
+      };
+    };
+    const allFriends = db.users.filter(u => u.userId !== viewer.userId && friendSet.has(u.userId.toLowerCase())).map(mapUser);
+    const onlineFriends = allFriends.filter(f => f.isOnline);
+    const incomingRequests = reqs
+      .filter(r => r.status === 'pending' && r.toUserId === viewer.userId)
+      .map(r => {
+        const fu = findUser(db, r.fromUserId);
+        return fu ? { ...r, fromUser: mapUser(fu) } : null;
+      })
+      .filter(Boolean);
+    const outgoingRequests = reqs
+      .filter(r => r.status === 'pending' && r.fromUserId === viewer.userId)
+      .map(r => {
+        const tu = findUser(db, r.toUserId);
+        return tu ? { ...r, toUser: mapUser(tu) } : null;
+      })
+      .filter(Boolean);
+    const suggestedUsers = db.users
+      .filter(u => u.userId !== viewer.userId && !friendSet.has(u.userId.toLowerCase()))
+      .filter(u => !q || u.fullName.toLowerCase().includes(q) || u.userId.toLowerCase().includes(q) || (cleanHandleQ && (u.username || '').toLowerCase().includes(cleanHandleQ)))
+      .map(mapUser)
+      .slice(0, 50);
+    const groupChats = (db.chatRooms || [])
+      .filter(r => !r.isFriendGroup || (r.memberIds || []).includes(viewer.userId) || r.createdById === viewer.userId)
+      .map(r => ({
+        ...r,
+        memberPreviews: (r.memberIds || db.users.slice(0, 4).map(u => u.userId))
+          .map(id => findUser(db, id))
+          .filter((u): u is UserProfile => Boolean(u))
+          .slice(0, 6)
+          .map(u => ({ userId: u.userId, fullName: u.fullName, avatar: u.avatar || '', isOnline: Boolean(u.isOnline) })),
+      }));
+    return { success: true, onlineFriends, allFriends, incomingRequests, outgoingRequests, suggestedUsers, groupChats };
+  }
+  if (path === '/api/friends/request' && method === 'POST') {
+    const sender = findUser(db, body.fromUserId);
+    const target = findUser(db, body.targetUserId) || db.users.find(u => normalizeStaticUsername(u.username) === normalizeStaticUsername(body.targetUserId));
+    if (!sender || !target) return { success: false, message: 'खिलाड़ी नहीं मिला।' };
+    if (sender.userId === target.userId) return { success: false, message: 'आप खुद को रिक्वेस्ट नहीं भेज सकते।' };
+    const reqs = ((db as any).friendRequests = (db as any).friendRequests || []);
+    const existing = reqs.find((r: any) => r.status === 'pending' && r.fromUserId === sender.userId && r.toUserId === target.userId);
+    if (existing) return { success: true, alreadyPending: true, message: 'Request already sent.' };
+    const reqObj = { id: `freq-${Date.now()}`, fromUserId: sender.userId, toUserId: target.userId, status: 'pending', createdAt: new Date().toISOString() };
+    reqs.unshift(reqObj);
+    saveDb(db);
+    return { success: true, request: reqObj, message: `✅ ${target.fullName} को Friend Request भेजी गई!` };
+  }
+  if (path === '/api/friends/respond' && method === 'POST') {
+    const user = findUser(db, body.userId);
+    const reqs = ((db as any).friendRequests = (db as any).friendRequests || []);
+    const rec = reqs.find((r: any) => r.id === body.requestId);
+    if (!user || !rec) return { success: false, message: 'Request not found' };
+    rec.status = body.action === 'accept' ? 'accepted' : 'rejected';
+    const fromUser = findUser(db, rec.fromUserId);
+    if (body.action === 'accept' && fromUser) {
+      user.friendsList = Array.from(new Set([...(user.friendsList || []), fromUser.userId]));
+      fromUser.friendsList = Array.from(new Set([...(fromUser.friendsList || []), user.userId]));
+      user.friendsCount = user.friendsList.length;
+      fromUser.friendsCount = fromUser.friendsList.length;
+    }
+    saveDb(db);
+    return { success: true, action: body.action, user, message: body.action === 'accept' ? `🎉 ${fromUser?.fullName} फ्रेंड लिस्ट में जुड़ गए!` : 'Rejected' };
+  }
+  if (path === '/api/friends/groups/create' && method === 'POST') {
+    const creator = findUser(db, body.userId);
+    if (!creator || !body.name?.trim()) return { success: false, message: 'Group name required' };
+    const memberIds = Array.from(new Set([creator.userId, ...(Array.isArray(body.memberIds) ? body.memberIds : [])]));
+    const room: ChatRoom = {
+      id: `fgrp-${Date.now()}`,
+      name: body.name.trim(),
+      hindiName: body.name.trim(),
+      description: body.description || 'Friends Group',
+      category: 'group',
+      createdById: creator.userId,
+      membersCount: memberIds.length,
+      memberIds,
+      isFriendGroup: true,
+      lastMessage: `${creator.fullName} ने ग्रुप बनाया`,
+      lastMessageTime: 'Just now',
+    };
+    db.chatRooms.unshift(room);
+    db.chatMessages.push({
+      id: `msg-${Date.now()}`,
+      roomId: room.id,
+      senderId: creator.userId,
+      senderName: creator.fullName,
+      senderRollNumber: creator.userId,
+      senderAvatar: creator.avatar || '',
+      text: `🎉 "${room.name}" ग्रुप चैट में सभी दोस्तों का स्वागत है!`,
+      createdAt: new Date().toISOString(),
+      likes: 0,
+    });
+    saveDb(db);
+    return { success: true, room, message: `✅ ग्रुप "${room.name}" बन गया!` };
+  }
+  if (path.startsWith('/api/friends/groups/') && path.endsWith('/invite') && method === 'POST') {
+    const roomId = path.split('/')[4];
+    const room = db.chatRooms.find(r => r.id === roomId);
+    if (!room) return { success: false, message: 'Group not found' };
+    const merged = Array.from(new Set([...(room.memberIds || []), ...(Array.isArray(body.memberIds) ? body.memberIds : [])]));
+    room.memberIds = merged;
+    room.membersCount = merged.length;
+    room.isFriendGroup = true;
+    saveDb(db);
+    return { success: true, room, message: '✅ Members updated!' };
   }
   if (path.startsWith('/api/community/player-profile/')) {
     const uid = decodeURIComponent(path.split('/').pop() || '');

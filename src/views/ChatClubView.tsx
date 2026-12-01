@@ -219,15 +219,15 @@ export const ChatClubView: React.FC<ChatClubViewProps> = ({
   ];
 
   return (
-    <div className="py-2 pb-24 w-full max-w-6xl mx-auto space-y-4">
-      {/* Flipkart Top Strip */}
-      <div className="bg-[#2874f0] rounded-md p-3.5 sm:p-4 text-white shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center space-x-2.5 flex-wrap">
-          <span className="bg-[#ffe500] text-[#212121] font-extrabold text-[11px] px-2.5 py-0.5 rounded">
-            ESP COMMUNITY CLUB
+    <div className="p-2.5 sm:p-4 pb-2 w-full space-y-3">
+      {/* Clean Unified App Strip */}
+      <div className="bg-gradient-to-r from-[#2563eb] to-[#1d4ed8] rounded-2xl p-3 sm:p-3.5 text-white shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-center space-x-2 flex-wrap">
+          <span className="bg-[#ffe500] text-[#212121] font-extrabold text-[10px] px-2 py-0.5 rounded-full">
+            ESP CHAT CLUB
           </span>
-          <span className="text-xs sm:text-sm font-bold text-white">
-            ESP मेंबर्स लाइव चैटिंग, 10 सर्विसेज चर्चा व दोस्त बनाओ
+          <span className="text-xs font-bold text-white">
+            लाइव चैटिंग, ग्रुप चैट व दोस्त बनाओ
           </span>
         </div>
         <div className="flex items-center space-x-2">
@@ -235,7 +235,7 @@ export const ChatClubView: React.FC<ChatClubViewProps> = ({
             href={whatsappInviteUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="px-3.5 py-1.5 rounded-sm bg-[#388e3c] hover:bg-emerald-700 text-white font-bold text-xs flex items-center space-x-1.5 transition cursor-pointer shadow-xs"
+            className="px-3 py-1.5 rounded-xl bg-[#388e3c] hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center space-x-1.5 transition cursor-pointer shadow-xs whitespace-nowrap"
           >
             <Share2 className="w-3.5 h-3.5" />
             <span>WhatsApp पर दोस्त बुलाओ</span>
@@ -243,11 +243,11 @@ export const ChatClubView: React.FC<ChatClubViewProps> = ({
         </div>
       </div>
 
-      {/* Main Clean Marketplace Chat Container */}
-      <div className="bg-white border border-slate-200 rounded-md overflow-hidden shadow-xs flex flex-col md:flex-row h-[70dvh] min-h-[460px] sm:h-[76dvh]">
+      {/* Main Clean App Chat Container (Auto-adjusts height cleanly) */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs flex flex-col md:flex-row h-[calc(100dvh-215px)] min-h-[400px] sm:h-[calc(100dvh-205px)]">
         
         {/* Left Column: Channels, Friends & Party Rooms */}
-        <div className={`w-full md:w-80 lg:w-96 bg-white border-r border-slate-200 flex flex-col ${
+        <div className={`w-full md:w-72 bg-white border-r border-slate-200 flex flex-col ${
           mobileActiveView === 'chat' ? 'hidden md:flex' : 'flex'
         }`}>
           <div className="bg-[#f5f8ff] p-3.5 flex items-center justify-between border-b border-slate-200">

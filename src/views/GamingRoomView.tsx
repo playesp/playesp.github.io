@@ -98,6 +98,7 @@ import { AvatarCustomizerModal } from '../components/AvatarCustomizerModal.tsx';
 import { DigitalGiftCardsModal } from '../components/DigitalGiftCardsModal.tsx';
 import { DailyTasks } from '../components/DailyTasks.tsx';
 import { EspChatModal } from '../components/EspChatModal.tsx';
+import { EspFriendsHubModal, type FriendsHubTab } from '../components/EspFriendsHubModal.tsx';
 import { InteractiveGameArenaModal, type GameKey } from '../components/games/InteractiveGameArenaModal.tsx';
 import { EspTypingAcademy } from '../components/games/EspTypingAcademy.tsx';
 import { LiveMultiplayerLounge } from '../components/games/LiveMultiplayerLounge.tsx';
@@ -284,8 +285,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
   const [showAvatarCustomizerModal, setShowAvatarCustomizerModal] = useState(false);
   const [showDigitalGiftCardsModal, setShowDigitalGiftCardsModal] = useState(false);
   
-  // ESP CHAT Modal State (Facebook-style Social Friend & Chat Network)
+  // ESP CHAT & Dedicated 4-Tab Friends Hub Modal States
   const [showEspChatModal, setShowEspChatModal] = useState(false);
+  const [showFriendsHubModal, setShowFriendsHubModal] = useState(false);
+  const [friendsHubInitialTab, setFriendsHubInitialTab] = useState<FriendsHubTab>('online');
 
   // 8D Interactive Game Arena Modal State
   const [activeInteractiveGame, setActiveInteractiveGame] = useState<GameKey | null>(null);
@@ -2030,7 +2033,13 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     (roomBgTheme?.id !== 'default_dark' && roomBgTheme?.id !== 'default');
 
   return (
-    <div className={`w-full flex flex-col items-center relative overflow-x-hidden pb-28 ${activeTab === 'games' ? 'bg-[#f8fbff] text-[#212121]' : 'bg-[#f1f3f6] text-[#212121]'}`}>
+    <div
+      className={
+        activeTab === 'games' && activeStudioView === 'none'
+          ? 'w-full flex flex-col items-center relative overflow-hidden bg-white text-[#212121]'
+          : 'w-full flex flex-col items-center relative overflow-x-hidden pb-4 bg-white text-[#212121]'
+      }
+    >
       
       {/* ============================================================== */}
       {/* 1. FULL-SCREEN SPECTACULAR LIVE GIFTING VISUAL EFFECTS         */}
@@ -2115,8 +2124,8 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
 
       {/* Top Gaming Profile Ribbon - Only shown when NOT in ESP PLAY Home Games view */}
       {activeTab !== 'games' && (
-        <div className="w-full bg-white border-b border-slate-200 px-3 sm:px-4 py-2.5 sm:py-3 relative z-10 shadow-xs text-[#212121]">
-          <div className="max-w-6xl mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3">
+        <div className="w-full bg-white border-b border-slate-100 px-3 sm:px-4 py-2.5 sm:py-3 relative z-10 text-[#212121]">
+          <div className="w-full mx-auto flex flex-col gap-2.5">
             {/* User Address & Gaming Identity with Equipped Status Frame */}
             <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
               <div
@@ -2320,11 +2329,11 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
 
       {/* Main Navigation Subtabs - Only shown when NOT in ESP PLAY Home Games view */}
       {activeTab !== 'games' && (
-        <div className="w-full max-w-6xl px-2.5 sm:px-4 mt-3 sm:mt-4">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+        <div className="w-full px-3 sm:px-4 mt-3">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
             <button
               onClick={() => setActiveTab('games')}
-              className="col-span-2 md:col-span-1 py-2.5 px-3 min-h-[46px] rounded-lg font-bold text-xs flex items-center justify-center space-x-2 transition-all bg-[#fb641b] hover:bg-[#e8550f] text-white shadow-xs cursor-pointer"
+              className="col-span-2 sm:col-span-1 py-2.5 px-3 min-h-[46px] rounded-lg font-bold text-xs flex items-center justify-center space-x-2 transition-all bg-[#fb641b] hover:bg-[#e8550f] text-white shadow-xs cursor-pointer"
             >
               <Gamepad2 className="w-4 h-4 text-white shrink-0" />
               <div className="text-left min-w-0">
@@ -2397,7 +2406,13 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="w-full max-w-6xl px-2.5 sm:px-4 mt-3 sm:mt-4">
+      <div
+        className={
+          activeTab === 'games' && activeStudioView === 'none'
+            ? 'w-full bg-white'
+            : 'w-full px-3 sm:px-4 mt-3'
+        }
+      >
         {activeStudioView !== 'none' ? (
           <div className="space-y-3 animate-fadeIn">
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-xs">
@@ -2970,7 +2985,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         {/* TAB 2: ESP PLAY HOME LOBBY (Clean Match to Reference Screen)   */}
         {/* ============================================================== */}
         {activeTab === 'games' && (
-          <div className="animate-fadeIn w-full max-w-3xl mx-auto">
+          <div className="animate-fadeIn w-full bg-white">
             <WePlayHomeLobby
               user={user}
               onUpdateUser={onUpdateUser}
@@ -2979,7 +2994,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                 setDailyTasksModalInitialTab('tasks');
                 setShowDailyTasksModal(true);
               }}
-              onOpenFriends={() => setShowEspChatModal(true)}
+              onOpenFriends={() => {
+                setFriendsHubInitialTab('online');
+                setShowFriendsHubModal(true);
+              }}
               onOpenVoiceRoom={() => setActiveTab('voice_room')}
               onOpenGame={(gameKey) => handleLaunchGameByKey(gameKey)}
               onOpenWeeklyRewards={() => {
@@ -5098,6 +5116,34 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
           } catch {
             showToast('रूम जॉइन करने में त्रुटि', 'error');
           }
+        }}
+      />
+
+      {/* 19B. Dedicated 4-Tab Friends & Group Chat Hub (Online Friends / All Friends / Add Friend / Group Chat) */}
+      <EspFriendsHubModal
+        currentUser={user}
+        isOpen={showFriendsHubModal}
+        initialTab={friendsHubInitialTab}
+        onClose={() => setShowFriendsHubModal(false)}
+        onUpdateUser={onUpdateUser}
+        onOpenDirectChat={() => {
+          setShowFriendsHubModal(false);
+          setShowEspChatModal(true);
+        }}
+        onJoinFriendRoom={async (roomAddress) => {
+          try {
+            const lookup = await api.lookupVoiceRoom(roomAddress, user.userId);
+            if (lookup?.success && lookup.room) {
+              await handleJoinAndSwitchRoom(lookup.room);
+            } else {
+              showToast(`रूम #${roomAddress} नहीं मिला`, 'error');
+            }
+          } catch {
+            showToast('रूम जॉइन करने में त्रुटि', 'error');
+          }
+        }}
+        onViewPlayerProfile={(targetId) => {
+          openUserProfileSheet(targetId, undefined, 'view');
         }}
       />
 

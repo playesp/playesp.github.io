@@ -61,6 +61,7 @@ import {
   subscribeToAdminLiveUpgrades,
   subscribeToAdminLiveUsers,
   subscribeToPlatformConfig,
+  syncAdminDatasetToFirestore,
   updateUserStatusInFirestore,
 } from '../services/firebase.ts';
 import {
@@ -154,6 +155,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [giftCardRedemptions, setGiftCardRedemptions] = useState<GiftCardRedemption[]>([]);
   const [giftCardProcessingId, setGiftCardProcessingId] = useState<string | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const lastCloudAutoSyncAtRef = useRef<number>(0);
 
   // Google Sheets & Firebase Owner Cloud Bridge State
   const [googleConnected, setGoogleConnected] = useState<boolean>(() => isVerifiedOwnerAdmin());
@@ -500,27 +502,33 @@ export const AdminView: React.FC<AdminViewProps> = ({
         }
       }
 
+      let loadedRecharges: CoinRechargeRequest[] = data.coinRecharges || [];
       try {
         const rcData: any = await api.getCoinRecharges(adminPassword);
         const rcList = Array.isArray(rcData)
           ? rcData
           : (rcData?.recharges || rcData?.coinRecharges || []);
+        loadedRecharges = rcList;
         setCoinRecharges(rcList);
       } catch (err) {
         console.error('Failed to load coin recharges', err);
       }
 
+      let loadedMessages: ContactMessage[] = data.contactMessages || [];
       try {
         const msgList = await api.getAdminContactMessages(adminPassword);
         if (Array.isArray(msgList)) {
+          loadedMessages = msgList;
           setContactMessages(msgList);
         }
       } catch (err) {
         console.error('Failed to load admin contact messages', err);
       }
 
+      let loadedSliderPhotos: HomeSliderPhoto[] = sliderPhotos;
       try {
         const sp = await api.getHomeSliderPhotos();
+        loadedSliderPhotos = sp;
         setSliderPhotos(sp);
       } catch (err) {
         console.error('Failed to load slider photos', err);
@@ -537,9 +545,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
         console.error('Failed to load plan upgrades', err);
       }
 
+      let loadedGiftCards: GiftCardRedemption[] = giftCardRedemptions;
       try {
         const gcList = await api.getGiftCardRedemptions(undefined, adminPassword);
-        setGiftCardRedemptions(gcList || []);
+        loadedGiftCards = gcList || [];
+        setGiftCardRedemptions(loadedGiftCards);
       } catch (err) {
         console.error('Failed to load gift card redemptions', err);
       }
@@ -689,6 +699,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
             7000
           );
         }
+      }
+
+      if (
+        mergedUsersList.length > 0 &&
+        (!isSilent || Date.now() - lastCloudAutoSyncAtRef.current > 60000)
+      ) {
+        lastCloudAutoSyncAtRef.current = Date.now();
+        void syncAdminDatasetToFirestore({
+          users: mergedUsersList,
+          payouts: data.payouts || payouts,
+          coinRecharges: loadedRecharges,
+          giftCards: loadedGiftCards,
+          contactMessages: loadedMessages,
+          planUpgrades: loadedUpgrades,
+          coinTransactions: data.coinTransactions || [],
+          giftHistory: data.giftHistory || [],
+          gamePlayHistory: data.gamePlayHistory || [],
+          rooms: data.rooms || [],
+          settings: data.settings || settingsForm,
+          services: data.services || services,
+          homeSliderPhotos: loadedSliderPhotos,
+        }).catch(() => {});
       }
     } catch {
       showToast('एडमिन सुरक्षा सत्यापन विफल रहा।', 'error');

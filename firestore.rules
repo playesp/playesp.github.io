@@ -149,55 +149,56 @@ service cloud.firestore {
           'paymentAddress', 'payoutUpiId', 'password', 'sponsorId', 'sponsorName',
           'chosenServiceCode', 'chosenServiceName', 'joiningFee', 'joiningDate',
           'paymentUtr', 'paymentScreenshot', 'status', 'accountType', 'balance', 'promoEarnings',
-          'coins', 'charms', 'gameLevel', 'vipTier', 'vipTitle', 'frameType', 'personalRoomId',
+          'coins', 'charms', 'gameLevel', 'gameXp', 'vipTier', 'vipTitle', 'frameType', 'personalRoomId',
           'roomAddress', 'isVipRoom', 'vipRoomLabel', 'registeredFromHost', 'swiAppLink',
           'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'phoneLockKey', 'emailLockKey', 'usernameLockKey', 'role', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.userId) &&
-        isValidString(data.fullName, 1, 120) &&
-        isValidString(data.phone, 6, 24) &&
-        isValidString(data.email, 3, 150) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
         data.status in ['pending', 'active', 'rejected'] &&
         data.accountType in ['business', 'gamer'] &&
         data.role == 'member' &&
-        isValidString(data.createdAt, 4, 64) &&
-        (!('id' in data) || isValidString(data.id, 1, 128)) &&
-        (!('gamingId' in data) || isValidString(data.gamingId, 0, 64)) &&
+        data.createdAt is string && data.createdAt.size() >= 4 && data.createdAt.size() <= 64 &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        (!('gamingId' in data) || (data.gamingId is string && data.gamingId.size() <= 64)) &&
         (!('username' in data) || data.username == '' || isValidUsernameHandle(data.username)) &&
-        (!('fullAddress' in data) || isValidString(data.fullAddress, 0, 300)) &&
-        (!('paymentAddress' in data) || isValidString(data.paymentAddress, 0, 120)) &&
-        (!('payoutUpiId' in data) || isValidString(data.payoutUpiId, 0, 120)) &&
-        (!('password' in data) || isValidString(data.password, 0, 128)) &&
-        (!('sponsorId' in data) || isValidString(data.sponsorId, 0, 64)) &&
-        (!('sponsorName' in data) || isValidString(data.sponsorName, 0, 120)) &&
-        (!('chosenServiceCode' in data) || isValidString(data.chosenServiceCode, 0, 24)) &&
-        (!('chosenServiceName' in data) || isValidString(data.chosenServiceName, 0, 120)) &&
+        (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 300)) &&
+        (!('paymentAddress' in data) || (data.paymentAddress is string && data.paymentAddress.size() <= 120)) &&
+        (!('payoutUpiId' in data) || (data.payoutUpiId is string && data.payoutUpiId.size() <= 120)) &&
+        (!('password' in data) || (data.password is string && data.password.size() <= 128)) &&
+        (!('sponsorId' in data) || (data.sponsorId is string && data.sponsorId.size() <= 64)) &&
+        (!('sponsorName' in data) || (data.sponsorName is string && data.sponsorName.size() <= 120)) &&
+        (!('chosenServiceCode' in data) || (data.chosenServiceCode is string && data.chosenServiceCode.size() <= 24)) &&
+        (!('chosenServiceName' in data) || (data.chosenServiceName is string && data.chosenServiceName.size() <= 120)) &&
         (!('joiningFee' in data) || (data.joiningFee is number && data.joiningFee >= 0)) &&
-        (!('joiningDate' in data) || isValidString(data.joiningDate, 0, 32)) &&
-        (!('paymentUtr' in data) || isValidString(data.paymentUtr, 0, 64)) &&
-        (!('paymentScreenshot' in data) || isValidString(data.paymentScreenshot, 0, 250000)) &&
+        (!('joiningDate' in data) || (data.joiningDate is string && data.joiningDate.size() <= 32)) &&
+        (!('paymentUtr' in data) || (data.paymentUtr is string && data.paymentUtr.size() <= 64)) &&
+        (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 250000)) &&
         (!('balance' in data) || (data.balance is number && data.balance >= 0)) &&
         (!('promoEarnings' in data) || (data.promoEarnings is number && data.promoEarnings >= 0)) &&
         (!('coins' in data) || (data.coins is number && data.coins >= 0)) &&
         (!('charms' in data) || (data.charms is number && data.charms >= 0)) &&
         (!('gameLevel' in data) || (data.gameLevel is number && data.gameLevel >= 1)) &&
+        (!('gameXp' in data) || (data.gameXp is number && data.gameXp >= 0)) &&
         (!('vipTier' in data) || data.vipTier in ['none', 'silver', 'gold', 'diamond']) &&
-        (!('vipTitle' in data) || isValidString(data.vipTitle, 0, 64)) &&
-        (!('frameType' in data) || isValidString(data.frameType, 0, 64)) &&
-        (!('personalRoomId' in data) || isValidString(data.personalRoomId, 0, 24)) &&
-        (!('roomAddress' in data) || isValidString(data.roomAddress, 0, 24)) &&
+        (!('vipTitle' in data) || (data.vipTitle is string && data.vipTitle.size() <= 64)) &&
+        (!('frameType' in data) || (data.frameType is string && data.frameType.size() <= 64)) &&
+        (!('personalRoomId' in data) || (data.personalRoomId is string && data.personalRoomId.size() <= 24)) &&
+        (!('roomAddress' in data) || (data.roomAddress is string && data.roomAddress.size() <= 24)) &&
         (!('isVipRoom' in data) || data.isVipRoom is bool) &&
-        (!('vipRoomLabel' in data) || isValidString(data.vipRoomLabel, 0, 64)) &&
-        (!('registeredFromHost' in data) || isValidString(data.registeredFromHost, 0, 128)) &&
-        (!('swiAppLink' in data) || isValidString(data.swiAppLink, 0, 500)) &&
-        (!('swiAppNote' in data) || isValidString(data.swiAppNote, 0, 500)) &&
-        (!('verifiedAt' in data) || isValidString(data.verifiedAt, 0, 64)) &&
-        (!('rejectionReason' in data) || isValidString(data.rejectionReason, 0, 500)) &&
-        (!('rejectedAt' in data) || isValidString(data.rejectedAt, 0, 64)) &&
+        (!('vipRoomLabel' in data) || (data.vipRoomLabel is string && data.vipRoomLabel.size() <= 64)) &&
+        (!('registeredFromHost' in data) || (data.registeredFromHost is string && data.registeredFromHost.size() <= 128)) &&
+        (!('swiAppLink' in data) || (data.swiAppLink is string && data.swiAppLink.size() <= 500)) &&
+        (!('swiAppNote' in data) || (data.swiAppNote is string && data.swiAppNote.size() <= 500)) &&
+        (!('verifiedAt' in data) || (data.verifiedAt is string && data.verifiedAt.size() <= 64)) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        (!('rejectedAt' in data) || (data.rejectedAt is string && data.rejectedAt.size() <= 64)) &&
         (!('phoneLockKey' in data) || isValidShaKey(data.phoneLockKey)) &&
         (!('emailLockKey' in data) || isValidShaKey(data.emailLockKey)) &&
         (!('usernameLockKey' in data) || data.usernameLockKey == '' || isValidShaKey(data.usernameLockKey)) &&
-        (!('updatedAt' in data) || isValidString(data.updatedAt, 4, 64));
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() >= 4 && data.updatedAt.size() <= 64));
     }
 
     function isValidIdentityLock(data) {
@@ -227,32 +228,21 @@ service cloud.firestore {
           'gender', 'location', 'friendsList', 'todayActiveness', 'loginStreak', 'claimedDays',
           'lastDailyCheckInDate', 'lastDailySpin', 'workspaceState', 'registeredFromHost', 'swiAppLink',
           'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'isFrozen', 'frozenReason', 'frozenAt',
+          'birthday', 'priceTag', 'showEspShowOnHome', 'houseName', 'clanRole', 'receivedGifts',
+          'activeRelationships', 'familyId', 'familyRole', 'unlockedRoomTiers', 'claimedEventIds',
+          'friendsCount', 'visitorCount', 'totalDaysPlayed',
           'password', 'createdAt', 'updatedAt'
         ]) &&
         isValidShaKey(data.vaultKey) &&
         isValidId(data.userId) &&
-        isValidString(data.updatedAt, 4, 64) &&
+        data.updatedAt is string && data.updatedAt.size() >= 4 && data.updatedAt.size() <= 64 &&
         (!('isPointer' in data) || data.isPointer is bool) &&
-        (!('pointerTargetKey' in data) || isValidString(data.pointerTargetKey, 0, 128)) &&
-        (!('gamingId' in data) || isValidString(data.gamingId, 0, 64)) &&
-        (!('personalRoomId' in data) || isValidString(data.personalRoomId, 0, 24)) &&
-        (!('roomAddress' in data) || isValidString(data.roomAddress, 0, 24)) &&
-        (!('isVipRoom' in data) || data.isVipRoom is bool) &&
-        (!('vipRoomLabel' in data) || isValidString(data.vipRoomLabel, 0, 64)) &&
-        (!('sponsorId' in data) || isValidString(data.sponsorId, 0, 64)) &&
-        (!('sponsorName' in data) || isValidString(data.sponsorName, 0, 120)) &&
-        (!('username' in data) || data.username == '' || isValidUsernameHandle(data.username)) &&
-        (!('fullName' in data) || isValidString(data.fullName, 0, 120)) &&
-        (!('phone' in data) || isValidString(data.phone, 0, 24)) &&
-        (!('email' in data) || isValidString(data.email, 0, 150)) &&
-        (!('fullAddress' in data) || isValidString(data.fullAddress, 0, 300)) &&
-        (!('paymentAddress' in data) || isValidString(data.paymentAddress, 0, 120)) &&
-        (!('payoutUpiId' in data) || isValidString(data.payoutUpiId, 0, 120)) &&
-        (!('chosenServiceCode' in data) || isValidString(data.chosenServiceCode, 0, 24)) &&
-        (!('chosenServiceName' in data) || isValidString(data.chosenServiceName, 0, 120)) &&
-        (!('joiningFee' in data) || (data.joiningFee is number && data.joiningFee >= 0)) &&
-        (!('joiningDate' in data) || isValidString(data.joiningDate, 0, 32)) &&
-        (!('paymentUtr' in data) || isValidString(data.paymentUtr, 0, 64)) &&
+        (!('pointerTargetKey' in data) || (data.pointerTargetKey is string && data.pointerTargetKey.size() <= 128)) &&
+        (!('username' in data) || data.username == '' || (data.username is string && data.username.size() >= 3 && data.username.size() <= 24)) &&
+        (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 120)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+        (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 300)) &&
         (!('status' in data) || data.status in ['pending', 'active', 'rejected']) &&
         (!('accountType' in data) || data.accountType in ['business', 'gamer']) &&
         (!('role' in data) || data.role in ['member', 'admin']) &&
@@ -266,42 +256,26 @@ service cloud.firestore {
         (!('gameLevel' in data) || (data.gameLevel is number && data.gameLevel >= 1)) &&
         (!('gameXp' in data) || (data.gameXp is number && data.gameXp >= 0)) &&
         (!('vipTier' in data) || data.vipTier in ['none', 'silver', 'gold', 'diamond']) &&
-        (!('vipTitle' in data) || isValidString(data.vipTitle, 0, 64)) &&
-        (!('frameType' in data) || isValidString(data.frameType, 0, 64)) &&
-        (!('unlockedFrames' in data) || (data.unlockedFrames is list && data.unlockedFrames.size() <= 20 && (data.unlockedFrames.size() == 0 || data.unlockedFrames[0] is string))) &&
-        (!('tasksCompletedCount' in data) || (data.tasksCompletedCount is number && data.tasksCompletedCount >= 0)) &&
-        (!('totalGamesPlayed' in data) || (data.totalGamesPlayed is number && data.totalGamesPlayed >= 0)) &&
-        (!('totalGamesWon' in data) || (data.totalGamesWon is number && data.totalGamesWon >= 0)) &&
-        (!('totalGamesLost' in data) || (data.totalGamesLost is number && data.totalGamesLost >= 0)) &&
-        (!('totalCoinsWon' in data) || (data.totalCoinsWon is number && data.totalCoinsWon >= 0)) &&
-        (!('totalCoinsSpent' in data) || (data.totalCoinsSpent is number && data.totalCoinsSpent >= 0)) &&
-        (!('joinedRoomsCount' in data) || (data.joinedRoomsCount is number && data.joinedRoomsCount >= 0)) &&
-        (!('unlockedRooms' in data) || (data.unlockedRooms is list && data.unlockedRooms.size() <= 30 && (data.unlockedRooms.size() == 0 || data.unlockedRooms[0] is string))) &&
-        (!('roomTheme' in data) || isValidString(data.roomTheme, 0, 64)) &&
-        (!('clanName' in data) || isValidString(data.clanName, 0, 100)) &&
-        (!('avatar' in data) || isValidString(data.avatar, 0, 500)) &&
-        (!('coverPhoto' in data) || isValidString(data.coverPhoto, 0, 500)) &&
-        (!('bio' in data) || isValidString(data.bio, 0, 240)) &&
-        (!('gender' in data) || isValidString(data.gender, 0, 24)) &&
-        (!('location' in data) || isValidString(data.location, 0, 100)) &&
-        (!('friendsList' in data) || (data.friendsList is list && data.friendsList.size() <= 500 && (data.friendsList.size() == 0 || data.friendsList[0] is string))) &&
-        (!('todayActiveness' in data) || (data.todayActiveness is number && data.todayActiveness >= 0)) &&
-        (!('loginStreak' in data) || (data.loginStreak is number && data.loginStreak >= 0)) &&
+        (!('unlockedFrames' in data) || (data.unlockedFrames is list && data.unlockedFrames.size() <= 20)) &&
+        (!('unlockedRooms' in data) || (data.unlockedRooms is list && data.unlockedRooms.size() <= 30)) &&
+        (!('friendsList' in data) || (data.friendsList is list && data.friendsList.size() <= 500)) &&
         (!('claimedDays' in data) || (data.claimedDays is list && data.claimedDays.size() <= 7)) &&
-        (!('lastDailyCheckInDate' in data) || isValidString(data.lastDailyCheckInDate, 0, 32)) &&
-        (!('lastDailySpin' in data) || isValidString(data.lastDailySpin, 0, 64)) &&
-        (!('workspaceState' in data) || isValidWorkspaceState(data.workspaceState)) &&
-        (!('registeredFromHost' in data) || isValidString(data.registeredFromHost, 0, 128)) &&
-        (!('swiAppLink' in data) || isValidString(data.swiAppLink, 0, 500)) &&
-        (!('swiAppNote' in data) || isValidString(data.swiAppNote, 0, 500)) &&
-        (!('verifiedAt' in data) || isValidString(data.verifiedAt, 0, 64)) &&
-        (!('rejectionReason' in data) || isValidString(data.rejectionReason, 0, 500)) &&
-        (!('rejectedAt' in data) || isValidString(data.rejectedAt, 0, 64)) &&
+        (!('workspaceState' in data) || data.workspaceState is map) &&
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500)) &&
+        (!('coverPhoto' in data) || (data.coverPhoto is string && data.coverPhoto.size() <= 500)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
+        (!('swiAppLink' in data) || (data.swiAppLink is string && data.swiAppLink.size() <= 500)) &&
+        (!('swiAppNote' in data) || (data.swiAppNote is string && data.swiAppNote.size() <= 500)) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        (!('frozenReason' in data) || (data.frozenReason is string && data.frozenReason.size() <= 500)) &&
         (!('isFrozen' in data) || data.isFrozen is bool) &&
-        (!('frozenReason' in data) || isValidString(data.frozenReason, 0, 500)) &&
-        (!('frozenAt' in data) || isValidString(data.frozenAt, 0, 64)) &&
-        (!('password' in data) || isValidString(data.password, 0, 128)) &&
-        (!('createdAt' in data) || isValidString(data.createdAt, 0, 64));
+        (!('isVipRoom' in data) || data.isVipRoom is bool) &&
+        (!('showEspShowOnHome' in data) || data.showEspShowOnHome is bool) &&
+        (!('receivedGifts' in data) || data.receivedGifts is map) &&
+        (!('activeRelationships' in data) || (data.activeRelationships is list && data.activeRelationships.size() <= 100)) &&
+        (!('unlockedRoomTiers' in data) || (data.unlockedRoomTiers is list && data.unlockedRoomTiers.size() <= 20)) &&
+        (!('claimedEventIds' in data) || (data.claimedEventIds is list && data.claimedEventIds.size() <= 50)) &&
+        (!('password' in data) || (data.password is string && data.password.size() <= 128));
     }
 
     function isValidDeviceHistoryVault(data) {
@@ -427,12 +401,14 @@ service cloud.firestore {
 
     function isValidPlatformConfig(data) {
       return data.keys().hasAll(['configId', 'updatedAt']) &&
-        data.keys().hasOnly(['configId', 'settings', 'services', 'homeSliderPhotos', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['configId', 'settings', 'services', 'homeSliderPhotos', 'players', 'rooms', 'updatedAt', 'updatedBy']) &&
         isValidId(data.configId) &&
         isValidString(data.updatedAt, 4, 64) &&
         (!('settings' in data) || data.settings is map) &&
         (!('services' in data) || (data.services is list && data.services.size() <= 40 && (data.services.size() == 0 || data.services[0] is map))) &&
         (!('homeSliderPhotos' in data) || (data.homeSliderPhotos is list && data.homeSliderPhotos.size() <= 7 && (data.homeSliderPhotos.size() == 0 || data.homeSliderPhotos[0] is map))) &&
+        (!('players' in data) || (data.players is list && data.players.size() <= 500 && (data.players.size() == 0 || data.players[0] is map))) &&
+        (!('rooms' in data) || (data.rooms is list && data.rooms.size() <= 500 && (data.rooms.size() == 0 || data.rooms[0] is map))) &&
         (!('updatedBy' in data) || isValidString(data.updatedBy, 0, 150));
     }
 

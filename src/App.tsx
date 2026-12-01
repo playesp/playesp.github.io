@@ -44,7 +44,9 @@ import {
   XCircle,
   AlertTriangle,
   Info,
-  X
+  X,
+  ArrowLeft,
+  ShieldCheck,
 } from 'lucide-react';
 import { showToast, type ToastMessage } from './services/toast.ts';
 
@@ -70,12 +72,11 @@ export default function App() {
       if (params.get('room') && stored) return 'gaming-room';
     }
     const savedTab = stored?.workspaceState?.lastTab;
-    const validUserTabs = new Set(['home', 'services', 'service-detail', 'moments', 'chat-club', 'gaming-room', 'nwi', 'dashboard', 'me']);
+    const validUserTabs = new Set(['services', 'service-detail', 'moments', 'chat-club', 'gaming-room', 'nwi', 'dashboard', 'me']);
     if (stored && savedTab && validUserTabs.has(savedTab)) {
       return savedTab;
     }
-    if (stored?.accountType === 'gamer') return 'gaming-room';
-    return stored ? 'dashboard' : 'home';
+    return stored ? 'gaming-room' : 'home';
   });
   
   const [settings, setSettings] = useState<PlatformSettings>({
@@ -214,7 +215,31 @@ export default function App() {
       } catch {}
     });
     api.getServices().then(setServices);
+    void api.hydratePublicDirectoryFromCloud().catch(() => {});
     api.syncLocalBackupsToCloudBridge().catch(() => {});
+
+    let autoSyncInFlight = false;
+    const autoFlushPendingRegistrations = async () => {
+      if (autoSyncInFlight) return;
+      const pending = api.getUnsyncedLocalRegistrations();
+      if (pending.length === 0) return;
+      autoSyncInFlight = true;
+      try {
+        for (const item of pending) {
+          const res = await api.retryUnsyncedLocalRegistration(item).catch(() => null);
+          if (res?.success && res.user) {
+            const cur = api.getStoredUser();
+            if (!cur || cur.userId.toLowerCase() === res.user.userId.toLowerCase()) {
+              setCurrentUser(res.user);
+            }
+          }
+        }
+        setPendingSyncList(api.getUnsyncedLocalRegistrations());
+      } finally {
+        autoSyncInFlight = false;
+      }
+    };
+    void autoFlushPendingRegistrations();
 
     const unsubPlatformConfig = subscribeToPlatformConfig(
       cfg => {
@@ -321,15 +346,28 @@ export default function App() {
     verifyCurrentSession();
 
     const handleFocus = () => {
+      void api.hydratePublicDirectoryFromCloud().catch(() => {});
+      void autoFlushPendingRegistrations();
+      verifyCurrentSession();
+    };
+    const handleOnline = () => {
+      void api.hydratePublicDirectoryFromCloud().catch(() => {});
+      void api.syncLocalBackupsToCloudBridge().catch(() => {});
+      void autoFlushPendingRegistrations();
       verifyCurrentSession();
     };
     window.addEventListener('focus', handleFocus);
-    const sessionPoll = setInterval(verifyCurrentSession, 20000);
+    window.addEventListener('online', handleOnline);
+    const sessionPoll = setInterval(() => {
+      void autoFlushPendingRegistrations();
+      verifyCurrentSession();
+    }, 20000);
     return () => {
       clearInterval(sessionPoll);
       unsubPlatformConfig();
       document.removeEventListener('pointerdown', handleGlobalButtonPulse);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
       window.removeEventListener('esp-toast', handleToastEvent);
     };
   }, []);
@@ -435,19 +473,27 @@ export default function App() {
 
     const checkLiveWeeklyRewardPopup = async (triggerSource: 'login' | 'midnight') => {
       try {
+        const getLocalIstDate = () => {
+          try {
+            return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+          } catch {
+            return new Date().toISOString().slice(0, 10);
+          }
+        };
+
         const [liveTimeRes, hubData] = await Promise.all([
           api.getLiveServerTime().catch(() => null),
           api.getDailyGameHub(currentUser.userId).catch(() => null),
         ]);
         if (cancelled) return;
         const meta = liveTimeRes?.timeMeta || hubData?.timeMeta;
-        const liveIstDate = meta?.istDate || hubData?.today || '';
+        const liveIstDate = meta?.istDate || hubData?.today || getLocalIstDate();
         if (liveIstDate) {
           weeklyLiveIstDateRef.current = liveIstDate;
         }
 
         const claimedStorageKey = `esp_weekly_claimed_date_${currentUser.userId}`;
-        const dismissKey = `esp_weekly_popup_dismissed_${currentUser.userId}`;
+        const shownStorageKey = `esp_weekly_shown_date_${currentUser.userId}`;
         const claimedLocallyDate = (() => {
           try {
             return localStorage.getItem(claimedStorageKey) || '';
@@ -455,15 +501,15 @@ export default function App() {
             return '';
           }
         })();
-        const dismissedDate = (() => {
+        const shownOnIstDate = (() => {
           try {
-            return sessionStorage.getItem(dismissKey) || '';
+            return localStorage.getItem(shownStorageKey) || '';
           } catch {
             return '';
           }
         })();
 
-        const serverCanClaim = Boolean(hubData?.checkIn?.canClaimToday);
+        const serverCanClaim = hubData ? Boolean(hubData.checkIn?.canClaimToday) : true;
         const alreadyClaimedUser = Boolean(
           liveIstDate && currentUser.lastDailyCheckInDate === liveIstDate
         );
@@ -472,7 +518,7 @@ export default function App() {
         );
 
         // Sync local durable lock if server already recorded today's claim
-        if (!serverCanClaim && liveIstDate) {
+        if (hubData && !serverCanClaim && liveIstDate) {
           try {
             localStorage.setItem(claimedStorageKey, liveIstDate);
           } catch {}
@@ -483,11 +529,11 @@ export default function App() {
 
         if (!canClaimToday) {
           setShowWeeklyRewardPopup(false);
-        } else if (
-          triggerSource === 'midnight' ||
-          !liveIstDate ||
-          dismissedDate !== liveIstDate
-        ) {
+        } else if (shownOnIstDate !== liveIstDate) {
+          // Enforce strictly ONCE per IST day even across logout & re-login
+          try {
+            localStorage.setItem(shownStorageKey, liveIstDate);
+          } catch {}
           setWeeklyPopupReason(triggerSource);
           setShowWeeklyRewardPopup(true);
           if (triggerSource === 'midnight') {
@@ -538,10 +584,7 @@ export default function App() {
     };
   }, [currentUser?.userId, loginModalOpen, showPostLoginProfileModal, currentTab === 'admin']);
 
-  const handleUserLogin = (user: UserProfile, destination?: 'platform' | 'gaming-room', promptProfileChoice = false) => {
-    try {
-      sessionStorage.removeItem(`esp_weekly_popup_dismissed_${user.userId}`);
-    } catch {}
+  const handleUserLogin = (user: UserProfile, destination?: 'platform' | 'gaming-room', _promptProfileChoice = false) => {
     api.setStoredUser(user);
     showToast(`नमस्ते ${user.fullName}, ESP पोर्टल में आपका स्वागत है!`, 'success');
     setCurrentUser(user);
@@ -565,35 +608,17 @@ export default function App() {
       setDashboardInitialSubTab('overview');
     }
 
-    const isGamerAccount = user.accountType === 'gamer';
-    const validUserTabs = new Set(['home', 'services', 'service-detail', 'moments', 'chat-club', 'gaming-room', 'nwi', 'dashboard', 'me']);
-
     if (initialRoomCode) {
       setGamingInitialSubTab('voice_room');
       setActiveGamingSubTab('voice_room');
       setCurrentTab('gaming-room');
-    } else if (destination === 'gaming-room') {
-      const gTab = (savedWs?.lastGamingSubTab as any) || 'games';
-      setGamingInitialSubTab(gTab);
-      setActiveGamingSubTab(gTab);
-      setCurrentTab('gaming-room');
     } else if (destination === 'platform') {
       setCurrentTab('dashboard');
-    } else if (savedWs?.lastTab && validUserTabs.has(savedWs.lastTab)) {
-      if (savedWs.lastGamingSubTab) {
-        setGamingInitialSubTab(savedWs.lastGamingSubTab as any);
-        setActiveGamingSubTab(savedWs.lastGamingSubTab as any);
-      }
-      setCurrentTab(savedWs.lastTab);
-    } else if (isGamerAccount) {
+    } else {
+      // Land logged-in user directly on the clean zero-scroll Games Hub screen
       setGamingInitialSubTab('games');
       setActiveGamingSubTab('games');
       setCurrentTab('gaming-room');
-    } else {
-      setCurrentTab('dashboard');
-    }
-    if (promptProfileChoice && !isGamerAccount && destination !== 'gaming-room' && !savedWs?.lastTab && !loginInitialIdentifier) {
-      setShowPostLoginProfileModal(true);
     }
     setLoginInitialIdentifier('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -701,12 +726,47 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const isCleanGameLobby = currentUser?.accountType === 'gamer' && (currentTab === 'gaming-room' || currentTab === 'me');
+  const isCleanGameLobby = Boolean(
+    currentUser &&
+      currentTab !== 'admin' &&
+      currentTab !== 'home'
+  );
+  const isZeroScrollGamesHome = Boolean(
+    currentUser && currentTab === 'gaming-room' && activeGamingSubTab === 'games'
+  );
   const isCleanVisitorHome = !currentUser && (currentTab === 'home' || currentTab === 'login' || currentTab === 'register');
 
+  const getUnifiedAppTitle = () => {
+    switch (currentTab) {
+      case 'chat-club':
+        return 'Chats & Friends';
+      case 'moments':
+        return 'Moments Feed';
+      case 'me':
+        return 'My Profile';
+      case 'dashboard':
+        return 'Earning & Wallet';
+      case 'services':
+      case 'service-detail':
+        return '10 Services Plans';
+      case 'nwi':
+        return 'NWI Auto Pool';
+      default:
+        return 'ESP PLAY';
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[#f1f3f6] text-[#212121] flex flex-col font-sans selection:bg-[#2874f0] selection:text-white w-full overflow-x-hidden">
-      {/* Clean Navigation Header */}
+    <div
+      className={
+        isZeroScrollGamesHome
+          ? 'h-[100dvh] bg-white text-[#212121] flex flex-col font-sans selection:bg-[#2874f0] selection:text-white w-full overflow-hidden'
+          : isCleanGameLobby
+          ? 'min-h-[100dvh] bg-white text-[#212121] flex flex-col font-sans selection:bg-[#2874f0] selection:text-white w-full overflow-x-hidden'
+          : 'min-h-screen bg-[#f1f3f6] text-[#212121] flex flex-col font-sans selection:bg-[#2874f0] selection:text-white w-full overflow-x-hidden'
+      }
+    >
+      {/* Clean Navigation Header (Only for visitors or Admin / Home view) */}
       {!isCleanGameLobby && (
         <Navbar
           currentUser={currentUser}
@@ -732,9 +792,67 @@ export default function App() {
         />
       )}
 
+      {/* Unified Clean White App Top Bar across Me, Chats, Moments, Dashboard, Services, NWI */}
+      {isCleanGameLobby && currentUser && currentTab !== 'gaming-room' && (
+        <header className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-xs border-b border-slate-100 shrink-0">
+          <div className="max-w-[460px] sm:max-w-[580px] md:max-w-[700px] lg:max-w-[780px] mx-auto px-3 sm:px-5 h-[50px] sm:h-[54px] flex items-center justify-between gap-2 md:border-x md:border-slate-100">
+            <button
+              type="button"
+              onClick={() => handleTabChange('gaming-room')}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#2874f0] text-xs font-bold transition cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Games</span>
+            </button>
+
+            <h1 className="text-[13px] sm:text-sm font-black text-slate-900 tracking-tight truncate text-center">
+              {getUnifiedAppTitle()}
+            </h1>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenBuyCoins}
+                className="flex items-center gap-1 px-2 py-1 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-slate-800 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                title="Coins & Recharge"
+              >
+                <span>🪙</span>
+                <span className="tabular-nums">{(currentUser.coins ?? 0).toLocaleString()}</span>
+                <span className="text-amber-600 font-black">+</span>
+              </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentTab('admin')}
+                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer shrink-0"
+                  title="Admin Panel"
+                >
+                  <ShieldCheck className="w-4 h-4 text-[#2874f0]" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleOpenMeMenu}
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full overflow-hidden border border-slate-200 shrink-0 cursor-pointer hover:scale-105 transition"
+                title={currentUser.fullName}
+              >
+                <img
+                  src={currentUser.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${currentUser.userId}`}
+                  alt={currentUser.fullName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            </div>
+          </div>
+        </header>
+      )}
+
       {/* Remote Logout Alert Banner */}
       {remoteLogoutNotice && (
-        <div className="bg-amber-50 border-b border-amber-300 px-4 py-2.5 text-center text-xs text-amber-950 font-semibold flex items-center justify-center gap-2">
+        <div className="bg-amber-50 border-b border-amber-300 px-4 py-2.5 text-center text-xs text-amber-950 font-semibold flex items-center justify-center gap-2 shrink-0">
           <span>{remoteLogoutNotice}</span>
           <button
             onClick={() => setRemoteLogoutNotice(null)}
@@ -747,7 +865,7 @@ export default function App() {
 
       {/* Frozen Account Warning Banner */}
       {currentUser?.isFrozen && (
-        <div className="bg-rose-600 text-white px-4 py-2 text-center text-xs font-bold flex items-center justify-center gap-2">
+        <div className="bg-rose-600 text-white px-4 py-2 text-center text-xs font-bold flex items-center justify-center gap-2 shrink-0">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>
             खाता फ्रोज़न (Frozen): {currentUser.frozenReason || 'एडमिन द्वारा गेम, गिफ्ट व निकासी अस्थायी रूप से रोकी गई है।'}
@@ -758,8 +876,10 @@ export default function App() {
       {/* Main Content View Container */}
       <main
         className={
-          isCleanGameLobby
-            ? 'flex-1 w-full overflow-x-hidden pb-6'
+          isZeroScrollGamesHome
+            ? 'flex-1 min-h-0 w-full overflow-hidden bg-white'
+            : isCleanGameLobby
+            ? 'flex-1 w-full max-w-[460px] sm:max-w-[580px] md:max-w-[700px] lg:max-w-[780px] mx-auto bg-white md:border-x md:border-slate-100 overflow-x-hidden pb-[72px] sm:pb-[78px]'
             : isCleanVisitorHome
             ? 'flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 overflow-x-hidden pb-6'
             : 'flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 overflow-x-hidden pb-28'
@@ -1167,12 +1287,8 @@ export default function App() {
           onOpenBuyCoins={handleOpenBuyCoins}
           onNavigateTab={(actionTab) => {
             try {
-              if (weeklyLiveIstDateRef.current) {
-                sessionStorage.setItem(
-                  `esp_weekly_popup_dismissed_${currentUser.userId}`,
-                  weeklyLiveIstDateRef.current
-                );
-              }
+              const d = weeklyLiveIstDateRef.current || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+              localStorage.setItem(`esp_weekly_shown_date_${currentUser.userId}`, d);
             } catch {}
             setShowWeeklyRewardPopup(false);
             if (actionTab === 'voice_room' || actionTab === 'voice-room') {
@@ -1183,12 +1299,8 @@ export default function App() {
           }}
           onClose={() => {
             try {
-              if (weeklyLiveIstDateRef.current) {
-                sessionStorage.setItem(
-                  `esp_weekly_popup_dismissed_${currentUser.userId}`,
-                  weeklyLiveIstDateRef.current
-                );
-              }
+              const d = weeklyLiveIstDateRef.current || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+              localStorage.setItem(`esp_weekly_shown_date_${currentUser.userId}`, d);
             } catch {}
             setShowWeeklyRewardPopup(false);
           }}

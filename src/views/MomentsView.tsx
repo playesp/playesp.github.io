@@ -200,9 +200,9 @@ export const MomentsView: React.FC<MomentsViewProps> = ({
     `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(currentUser?.userId || 'guest')}`;
 
   return (
-    <div className="space-y-4 py-4 pb-28 max-w-3xl mx-auto w-full">
-      {/* Facebook-Style Moments Header Banner */}
-      <div className="bg-gradient-to-r from-[#1877f2] via-[#2563eb] to-indigo-600 rounded-2xl p-4 sm:p-5 text-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-3 p-3 sm:p-4 pb-4 w-full">
+      {/* Moments Header Banner */}
+      <div className="bg-gradient-to-r from-[#1877f2] via-[#2563eb] to-indigo-600 rounded-2xl p-3.5 sm:p-4 text-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="space-y-1">
           <div className="flex items-center space-x-2">
             <span className="bg-[#ffe500] text-[#212121] font-black text-[10px] px-2.5 py-0.5 rounded-full">

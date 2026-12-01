@@ -222,10 +222,12 @@ service cloud.firestore {
           'status', 'accountType', 'role', 'balance', 'totalEarnings', 'referralEarnings', 'promoEarnings',
           'totalWithdrawn', 'coins', 'charms', 'gameLevel', 'gameXp', 'vipTier', 'vipTitle', 'frameType',
           'unlockedFrames', 'tasksCompletedCount', 'totalGamesPlayed', 'totalGamesWon',
+          'totalGamesLost', 'totalCoinsWon', 'totalCoinsSpent', 'joinedRoomsCount',
           'unlockedRooms', 'roomTheme', 'clanName', 'avatar', 'coverPhoto', 'bio',
           'gender', 'location', 'friendsList', 'todayActiveness', 'loginStreak', 'claimedDays',
           'lastDailyCheckInDate', 'lastDailySpin', 'workspaceState', 'registeredFromHost', 'swiAppLink',
-          'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'password', 'createdAt', 'updatedAt'
+          'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'isFrozen', 'frozenReason', 'frozenAt',
+          'password', 'createdAt', 'updatedAt'
         ]) &&
         isValidShaKey(data.vaultKey) &&
         isValidId(data.userId) &&
@@ -270,6 +272,10 @@ service cloud.firestore {
         (!('tasksCompletedCount' in data) || (data.tasksCompletedCount is number && data.tasksCompletedCount >= 0)) &&
         (!('totalGamesPlayed' in data) || (data.totalGamesPlayed is number && data.totalGamesPlayed >= 0)) &&
         (!('totalGamesWon' in data) || (data.totalGamesWon is number && data.totalGamesWon >= 0)) &&
+        (!('totalGamesLost' in data) || (data.totalGamesLost is number && data.totalGamesLost >= 0)) &&
+        (!('totalCoinsWon' in data) || (data.totalCoinsWon is number && data.totalCoinsWon >= 0)) &&
+        (!('totalCoinsSpent' in data) || (data.totalCoinsSpent is number && data.totalCoinsSpent >= 0)) &&
+        (!('joinedRoomsCount' in data) || (data.joinedRoomsCount is number && data.joinedRoomsCount >= 0)) &&
         (!('unlockedRooms' in data) || (data.unlockedRooms is list && data.unlockedRooms.size() <= 30 && (data.unlockedRooms.size() == 0 || data.unlockedRooms[0] is string))) &&
         (!('roomTheme' in data) || isValidString(data.roomTheme, 0, 64)) &&
         (!('clanName' in data) || isValidString(data.clanName, 0, 100)) &&
@@ -291,8 +297,108 @@ service cloud.firestore {
         (!('verifiedAt' in data) || isValidString(data.verifiedAt, 0, 64)) &&
         (!('rejectionReason' in data) || isValidString(data.rejectionReason, 0, 500)) &&
         (!('rejectedAt' in data) || isValidString(data.rejectedAt, 0, 64)) &&
+        (!('isFrozen' in data) || data.isFrozen is bool) &&
+        (!('frozenReason' in data) || isValidString(data.frozenReason, 0, 500)) &&
+        (!('frozenAt' in data) || isValidString(data.frozenAt, 0, 64)) &&
         (!('password' in data) || isValidString(data.password, 0, 128)) &&
         (!('createdAt' in data) || isValidString(data.createdAt, 0, 64));
+    }
+
+    function isValidDeviceHistoryVault(data) {
+      return data.keys().hasAll(['vaultKey', 'userId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'vaultKey', 'userId', 'coinTransactions', 'giftHistory', 'gamePlayHistory', 'joinedRooms', 'updatedAt'
+        ]) &&
+        isValidShaKey(data.vaultKey) &&
+        isValidId(data.userId) &&
+        isValidString(data.updatedAt, 4, 64) &&
+        (!('coinTransactions' in data) || (data.coinTransactions is list && data.coinTransactions.size() <= 120 && (data.coinTransactions.size() == 0 || data.coinTransactions[0] is map))) &&
+        (!('giftHistory' in data) || (data.giftHistory is list && data.giftHistory.size() <= 120 && (data.giftHistory.size() == 0 || data.giftHistory[0] is map))) &&
+        (!('gamePlayHistory' in data) || (data.gamePlayHistory is list && data.gamePlayHistory.size() <= 120 && (data.gamePlayHistory.size() == 0 || data.gamePlayHistory[0] is map))) &&
+        (!('joinedRooms' in data) || (data.joinedRooms is list && data.joinedRooms.size() <= 40 && (data.joinedRooms.size() == 0 || data.joinedRooms[0] is map)));
+    }
+
+    function isValidCloudCoinTransaction(data) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'amount', 'balanceBefore', 'balanceAfter', 'timestamp']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'type', 'category', 'categoryLabel',
+          'amount', 'balanceBefore', 'balanceAfter', 'description', 'timestamp'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.type in ['credit', 'debit'] &&
+        data.amount is number && data.amount >= 0 &&
+        data.balanceBefore is number && data.balanceBefore >= 0 &&
+        data.balanceAfter is number && data.balanceAfter >= 0 &&
+        isValidString(data.timestamp, 4, 64) &&
+        (!('userName' in data) || isValidString(data.userName, 0, 120)) &&
+        (!('category' in data) || isValidString(data.category, 0, 64)) &&
+        (!('categoryLabel' in data) || isValidString(data.categoryLabel, 0, 120)) &&
+        (!('description' in data) || isValidString(data.description, 0, 400));
+    }
+
+    function isValidCloudGiftHistory(data) {
+      return data.keys().hasAll(['id', 'giftName', 'quantity', 'coinCost', 'senderId', 'recipientName', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'giftId', 'giftName', 'giftIcon', 'quantity', 'coinCost', 'charmValue',
+          'senderId', 'senderName', 'recipientId', 'recipientName', 'context', 'roomId', 'familyId', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.giftName, 1, 120) &&
+        data.quantity is number && data.quantity >= 1 &&
+        data.coinCost is number && data.coinCost >= 0 &&
+        isValidId(data.senderId) &&
+        isValidString(data.recipientName, 1, 120) &&
+        isValidString(data.createdAt, 4, 64) &&
+        (!('giftId' in data) || isValidString(data.giftId, 0, 64)) &&
+        (!('giftIcon' in data) || isValidString(data.giftIcon, 0, 32)) &&
+        (!('charmValue' in data) || (data.charmValue is number && data.charmValue >= 0)) &&
+        (!('senderName' in data) || isValidString(data.senderName, 0, 120)) &&
+        (!('recipientId' in data) || isValidString(data.recipientId, 0, 64)) &&
+        (!('context' in data) || data.context in ['voice_room', 'family_chat', 'profile']) &&
+        (!('roomId' in data) || isValidString(data.roomId, 0, 64)) &&
+        (!('familyId' in data) || isValidString(data.familyId, 0, 64));
+    }
+
+    function isValidCloudGamePlayHistory(data) {
+      return data.keys().hasAll(['id', 'userId', 'gameName', 'betCoins', 'wonCoins', 'result', 'playedAt']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'gameId', 'gameName', 'betCoins',
+          'wonCoins', 'netChange', 'result', 'durationSeconds', 'details', 'playedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidString(data.gameName, 1, 100) &&
+        data.betCoins is number && data.betCoins >= 0 &&
+        data.wonCoins is number && data.wonCoins >= 0 &&
+        data.result in ['win', 'loss', 'draw', 'reward'] &&
+        isValidString(data.playedAt, 4, 64) &&
+        (!('userName' in data) || isValidString(data.userName, 0, 120)) &&
+        (!('gameId' in data) || isValidString(data.gameId, 0, 64)) &&
+        (!('netChange' in data) || data.netChange is number) &&
+        (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0)) &&
+        (!('details' in data) || isValidString(data.details, 0, 300));
+    }
+
+    function isValidCloudJoinedRoom(data) {
+      return data.keys().hasAll(['id', 'userId', 'roomId', 'roomAddress', 'title', 'joinedAt', 'lastVisitedAt', 'visitCount']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'roomId', 'roomAddress', 'title', 'topic', 'category',
+          'hostUserId', 'hostName', 'isVipRoom', 'joinedAt', 'lastVisitedAt', 'visitCount'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidString(data.roomId, 1, 64) &&
+        isValidString(data.roomAddress, 1, 24) &&
+        isValidString(data.title, 1, 160) &&
+        isValidString(data.joinedAt, 4, 64) &&
+        isValidString(data.lastVisitedAt, 4, 64) &&
+        data.visitCount is number && data.visitCount >= 1 &&
+        (!('topic' in data) || isValidString(data.topic, 0, 160)) &&
+        (!('category' in data) || isValidString(data.category, 0, 32)) &&
+        (!('hostUserId' in data) || isValidString(data.hostUserId, 0, 64)) &&
+        (!('hostName' in data) || isValidString(data.hostName, 0, 120)) &&
+        (!('isVipRoom' in data) || data.isVipRoom is bool);
     }
 
     function isValidCloudPlanUpgrade(data) {
@@ -753,6 +859,71 @@ service cloud.firestore {
           (!('status' in existing()) || existing().status == 'active' || incoming().status == existing().status)
         )
       );
+      allow delete: if false;
+    }
+
+    // 3d-b. Credential-Keyed Cross-Device History Vault (Coin, Gift, Gaming & Joined Rooms Ledger)
+    match /device_history_vault/{vaultKey} {
+      allow get: if isValidShaKey(vaultKey);
+      allow list: if false;
+      allow create: if isValidShaKey(vaultKey) &&
+        isValidDeviceHistoryVault(incoming()) &&
+        incoming().vaultKey == vaultKey &&
+        !exists(/databases/$(database)/documents/device_history_vault/$(vaultKey));
+      allow update: if isValidShaKey(vaultKey) && isValidDeviceHistoryVault(incoming()) && (
+        isAdmin() || (
+          incoming().vaultKey == existing().vaultKey &&
+          incoming().userId == existing().userId
+        )
+      );
+      allow delete: if false;
+    }
+
+    // 3d-c. Cross-Origin Activity Ledgers (GitHub Pages / Cross-Origin -> Admin Panel Real-Time Sync)
+    match /cloud_coin_transactions/{txId} {
+      allow get: if isAdmin() && isValidId(txId);
+      allow list: if isAdmin();
+      allow create: if isValidId(txId) &&
+        isValidCloudCoinTransaction(incoming()) &&
+        incoming().id == txId;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /cloud_gift_history/{giftId} {
+      allow get: if isAdmin() && isValidId(giftId);
+      allow list: if isAdmin();
+      allow create: if isValidId(giftId) &&
+        isValidCloudGiftHistory(incoming()) &&
+        incoming().id == giftId;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /cloud_gameplay_history/{playId} {
+      allow get: if isAdmin() && isValidId(playId);
+      allow list: if isAdmin();
+      allow create: if isValidId(playId) &&
+        isValidCloudGamePlayHistory(incoming()) &&
+        incoming().id == playId;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /cloud_joined_rooms/{joinId} {
+      allow get: if isAdmin() && isValidId(joinId);
+      allow list: if isAdmin();
+      allow create: if isValidId(joinId) &&
+        isValidCloudJoinedRoom(incoming()) &&
+        incoming().id == joinId;
+      allow update: if isValidId(joinId) &&
+        isValidCloudJoinedRoom(incoming()) && (
+          isAdmin() || (
+            incoming().id == existing().id &&
+            incoming().userId == existing().userId &&
+            incoming().roomId == existing().roomId
+          )
+        );
       allow delete: if false;
     }
 

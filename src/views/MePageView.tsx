@@ -30,8 +30,25 @@ import {
   Loader2,
   UserCheck,
   Lock,
+  Coins,
+  Radio,
+  Gamepad2,
+  RefreshCw,
+  Ban,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Award,
+  Clock,
 } from 'lucide-react';
-import type { UserProfile, PlatformSettings } from '../types/index.ts';
+import type {
+  UserProfile,
+  PlatformSettings,
+  UserCompleteProfileBundle,
+  CoinTransactionRecord,
+  GiftHistoryRecord,
+  GamePlayRecord,
+  JoinedRoomRecord,
+} from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { syncUserToFirestore } from '../services/firebase.ts';
 import { showToast } from '../services/toast.ts';
@@ -46,6 +63,7 @@ import { isVipFancyRoomNumber } from '../config/giftCatalog.ts';
 import { UserProfileSheetModal } from '../components/UserProfileSheetModal.tsx';
 import { CharmTierEmblem, CharmTierChartModal } from '../components/CharmTierBadge.tsx';
 import { resolveCharmTier } from '../config/charmTiers.ts';
+import { GiftHistoryView } from '../components/GiftHistoryView.tsx';
 
 interface MePageViewProps {
   user: UserProfile;
@@ -58,6 +76,7 @@ interface MePageViewProps {
   onShowIdCard: () => void;
   onOpenAdmin: () => void;
   onLogout: () => void;
+  onOpenVoiceRoom?: (roomCode: string) => void;
 }
 
 type EditFieldKey =
@@ -82,6 +101,7 @@ export const MePageView: React.FC<MePageViewProps> = ({
   onShowIdCard,
   onOpenAdmin,
   onLogout,
+  onOpenVoiceRoom,
 }) => {
   const [viewMode, setViewMode] = useState<'me' | 'edit-profile'>('me');
   const [copiedId, setCopiedId] = useState(false);
@@ -89,9 +109,14 @@ export const MePageView: React.FC<MePageViewProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [myMomentsCount, setMyMomentsCount] = useState<number>(0);
 
+  // Complete cloud-synced profile bundle (Coin Ledger, Gift History, Joined Rooms, Gaming Status)
+  const [profileBundle, setProfileBundle] = useState<UserCompleteProfileBundle | null>(null);
+  const [loadingBundle, setLoadingBundle] = useState(false);
+  const [coinFilter, setCoinFilter] = useState<'all' | 'credit' | 'debit' | 'admin'>('all');
+
   // Sub-modals for menu rows & 4 top shortcuts
   const [activeSheet, setActiveSheet] = useState<
-    'stats' | 'visitors' | 'invite' | 'contributions' | 'support' | 'settings' | null
+    'stats' | 'coins' | 'gifts' | 'rooms' | 'visitors' | 'invite' | 'contributions' | 'support' | 'settings' | null
   >(null);
   const [avatarVipModalTab, setAvatarVipModalTab] = useState<'vip' | 'frames' | null>(null);
   const [showRelationshipsModal, setShowRelationshipsModal] = useState(false);
@@ -107,6 +132,20 @@ export const MePageView: React.FC<MePageViewProps> = ({
   const [savingField, setSavingField] = useState(false);
   const [cropSrc, setCropSrc] = useState<string | null>(null);
 
+  const loadProfileBundle = React.useCallback(async () => {
+    setLoadingBundle(true);
+    try {
+      const bundle = await api.getCompleteProfileBundle(user.userId);
+      if (bundle) {
+        setProfileBundle(bundle);
+      }
+    } catch {
+      // keep existing bundle
+    } finally {
+      setLoadingBundle(false);
+    }
+  }, [user.userId]);
+
   useEffect(() => {
     let active = true;
     api
@@ -121,6 +160,16 @@ export const MePageView: React.FC<MePageViewProps> = ({
       active = false;
     };
   }, [user.userId]);
+
+  useEffect(() => {
+    void loadProfileBundle();
+  }, [
+    loadProfileBundle,
+    user.coins,
+    user.charms,
+    user.totalGamesPlayed,
+    user.joinedRooms?.length,
+  ]);
 
   const avatarSrc =
     user.avatar ||
@@ -630,8 +679,40 @@ export const MePageView: React.FC<MePageViewProps> = ({
   }
 
   // ===================== SCREEN 1: "ME" PAGE (Exact Screenshot Layout) =====================
+  const coinHistory: CoinTransactionRecord[] = profileBundle?.coinTransactions || [];
+  const giftHistoryList: GiftHistoryRecord[] = profileBundle?.giftHistory?.all || [];
+  const gamePlayList: GamePlayRecord[] = profileBundle?.gamePlayHistory || [];
+  const joinedRoomsList: JoinedRoomRecord[] =
+    (profileBundle?.joinedRooms && profileBundle.joinedRooms.length > 0
+      ? profileBundle.joinedRooms
+      : user.joinedRooms) || [];
+  const gamingSummary = profileBundle?.gamingSummary;
+
+  const sentGifts =
+    profileBundle?.giftHistory?.sent ||
+    giftHistoryList.filter(
+      g => (g.senderId || '').toLowerCase() === user.userId.toLowerCase()
+    );
+  const receivedGifts =
+    profileBundle?.giftHistory?.received ||
+    giftHistoryList.filter(
+      g => (g.recipientId || '').toLowerCase() === user.userId.toLowerCase()
+    );
+
   return (
     <div className="max-w-xl lg:max-w-2xl mx-auto w-full pb-28 space-y-3">
+      {user.isFrozen && (
+        <div className="mx-3 mt-2 rounded-2xl bg-rose-50 border border-rose-300 px-4 py-3 flex items-start gap-2.5 text-rose-900 shadow-xs">
+          <Ban className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="min-w-0 text-xs">
+            <div className="font-black text-rose-800">खाता अस्थायी रूप से फ्रोज़न (Account Frozen)</div>
+            <p className="text-rose-700 mt-0.5 leading-relaxed">
+              {user.frozenReason || 'एडमिन द्वारा गेमिंग, गिफ्ट व निकासी सेवाएं अस्थायी रूप से रोकी गई हैं।'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* SOFT PASTEL PINK-TO-WHITE HEADER CARD */}
       <div className="bg-gradient-to-b from-[#ffd9e4] via-[#ffedf2] to-white px-3 min-[380px]:px-4 pt-4 sm:pt-5 pb-4 sm:rounded-b-3xl shadow-2xs border-b border-rose-100 space-y-4 sm:space-y-5">
         {/* Clickable Profile Banner Row -> Opens Edit Profile (Screen 2) */}
@@ -771,19 +852,95 @@ export const MePageView: React.FC<MePageViewProps> = ({
           </div>
         </button>
 
-        {/* 2. Stats */}
+        {/* 2. Complete Gaming Status & Best Game */}
         <button
           type="button"
           onClick={() => setActiveSheet('stats')}
           className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer text-left"
         >
           <div className="flex items-center gap-3.5">
-            <Trophy className="w-5 h-5 text-slate-700" />
-            <span className="text-sm font-bold text-slate-800">Stats</span>
+            <Trophy className="w-5 h-5 text-amber-600" />
+            <div>
+              <div className="text-sm font-bold text-slate-800">Gaming Status &amp; Best Game</div>
+              {gamingSummary?.bestGame && (
+                <div className="text-[10px] font-bold text-emerald-700">
+                  🏅 Best: {gamingSummary.bestGame.gameName} ({gamingSummary.bestGame.winRate}% Win)
+                </div>
+              )}
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-bold text-amber-600 tabular-nums">
-              Lv.{level} · {user.totalGamesPlayed || 0} Games
+              Lv.{level} · {gamingSummary?.totalPlayed ?? (user.totalGamesPlayed || 0)} Games
+            </span>
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </div>
+        </button>
+
+        {/* 2B. Real Coin History Ledger (Admin Credit + Games + Gifts) */}
+        <button
+          type="button"
+          onClick={() => setActiveSheet('coins')}
+          className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer text-left"
+        >
+          <div className="flex items-center gap-3.5">
+            <Coins className="w-5 h-5 text-amber-500" />
+            <div>
+              <div className="text-sm font-bold text-slate-800">Coin History (Real Ledger)</div>
+              <div className="text-[10px] text-slate-500 font-semibold">
+                Admin Credits, Wins, Gifts &amp; Purchases
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-black text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200 tabular-nums">
+              🪙 {(user.coins || 0).toLocaleString()} · {coinHistory.length} Tx
+            </span>
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </div>
+        </button>
+
+        {/* 2C. Gift Sent & Received History */}
+        <button
+          type="button"
+          onClick={() => setActiveSheet('gifts')}
+          className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer text-left"
+        >
+          <div className="flex items-center gap-3.5">
+            <Gift className="w-5 h-5 text-rose-500" />
+            <div>
+              <div className="text-sm font-bold text-slate-800">Gift Sent &amp; Received History</div>
+              <div className="text-[10px] text-slate-500 font-semibold tabular-nums">
+                Sent: {profileBundle?.giftHistory?.totalSentCount ?? sentGifts.length} · Received: {profileBundle?.giftHistory?.totalReceivedCount ?? receivedGifts.length}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold text-rose-600 tabular-nums">
+              {giftHistoryList.length} Logs
+            </span>
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </div>
+        </button>
+
+        {/* 2D. Joined Voice Rooms */}
+        <button
+          type="button"
+          onClick={() => setActiveSheet('rooms')}
+          className="w-full px-4 py-3.5 flex items-center justify-between hover:bg-slate-50 transition cursor-pointer text-left"
+        >
+          <div className="flex items-center gap-3.5">
+            <Radio className="w-5 h-5 text-indigo-600" />
+            <div>
+              <div className="text-sm font-bold text-slate-800">Joined Rooms</div>
+              <div className="text-[10px] text-slate-500 font-semibold">
+                जिन वॉइस रूम्स में आप शामिल हुए
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200 tabular-nums">
+              {joinedRoomsList.length} Rooms
             </span>
             <ChevronRight className="w-4 h-4 text-slate-400" />
           </div>
@@ -936,64 +1093,439 @@ export const MePageView: React.FC<MePageViewProps> = ({
       {/* ===================== DETAIL SHEETS FOR ME MENU ITEMS ===================== */}
       {activeSheet && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn">
-          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[88dvh] flex flex-col">
+          <div className="w-full max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[90dvh] flex flex-col">
             <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between">
               <h3 className="text-base font-black text-slate-900">
-                {activeSheet === 'stats' && '🏆 Player Stats & Level'}
+                {activeSheet === 'stats' && '🏆 Complete Gaming Status'}
+                {activeSheet === 'coins' && '🪙 Real Coin History Ledger'}
+                {activeSheet === 'gifts' && '🎁 Gift Sent & Received History'}
+                {activeSheet === 'rooms' && '🎙️ Joined Voice Rooms'}
                 {activeSheet === 'visitors' && '👀 Profile Visitors & Friends'}
                 {activeSheet === 'invite' && '🎁 Invite Friends & Earn'}
                 {activeSheet === 'contributions' && '💼 Contributions & Rewards'}
                 {activeSheet === 'support' && '🎧 ESP Customer Service'}
                 {activeSheet === 'settings' && '⚙️ Account Settings'}
               </h3>
-              <button
-                type="button"
-                onClick={() => setActiveSheet(null)}
-                className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {(activeSheet === 'stats' || activeSheet === 'coins' || activeSheet === 'gifts' || activeSheet === 'rooms') && (
+                  <button
+                    type="button"
+                    onClick={() => void loadProfileBundle()}
+                    disabled={loadingBundle}
+                    className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer disabled:opacity-50"
+                    title="डेटा रीफ्रेश करें"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingBundle ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet(null)}
+                  className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="p-4 overflow-y-auto space-y-3 text-sm">
               {activeSheet === 'stats' && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
-                      <div className="text-[11px] font-bold text-amber-800">Coins Balance</div>
-                      <div className="text-lg font-black text-amber-950 tabular-nums">
-                        🪙 {(user.coins || 0).toLocaleString()}
+                  {/* Top Summary KPI Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-center">
+                      <div className="text-[10px] font-bold text-slate-500">Played</div>
+                      <div className="text-base font-black text-slate-900 tabular-nums">
+                        {gamingSummary?.totalPlayed ?? (user.totalGamesPlayed || 0)}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-200">
-                      <div className="text-[11px] font-bold text-blue-800">Level / EXP</div>
-                      <div className="text-lg font-black text-blue-950 tabular-nums">
-                        Lv.{level} ({currentXp})
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
+                      <div className="text-[10px] font-bold text-emerald-700">Wins</div>
+                      <div className="text-base font-black text-emerald-900 tabular-nums">
+                        {gamingSummary?.wins ?? (user.totalGamesWon || 0)}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-pink-50 border border-pink-200">
-                      <div className="text-[11px] font-bold text-pink-800">Charms</div>
-                      <div className="text-lg font-black text-pink-950 tabular-nums">
-                        ✨ {(user.charms || 0).toLocaleString()}
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-center">
+                      <div className="text-[10px] font-bold text-rose-700">Losses</div>
+                      <div className="text-base font-black text-rose-900 tabular-nums">
+                        {gamingSummary?.losses ?? (user.totalGamesLost || 0)}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
-                      <div className="text-[11px] font-bold text-emerald-800">Games Played</div>
-                      <div className="text-lg font-black text-emerald-950 tabular-nums">
-                        🎮 {user.totalGamesPlayed || 0}
+                    <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-center">
+                      <div className="text-[10px] font-bold text-blue-700">Win Rate</div>
+                      <div className="text-base font-black text-blue-900 tabular-nums">
+                        {gamingSummary?.winRate ?? 0}%
                       </div>
                     </div>
                   </div>
+
+                  {/* Coins / Net Profit Strip */}
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="p-2 rounded-xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-bold text-amber-800">Balance</div>
+                      <div className="text-xs font-black text-amber-950 tabular-nums">
+                        🪙 {(user.coins || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200">
+                      <div className="text-[10px] font-bold text-indigo-800">Level / EXP</div>
+                      <div className="text-xs font-black text-indigo-950 tabular-nums">
+                        Lv.{level} ({currentXp})
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-xl bg-purple-50 border border-purple-200">
+                      <div className="text-[10px] font-bold text-purple-800">Net Game Coins</div>
+                      <div
+                        className={`text-xs font-black tabular-nums ${
+                          (gamingSummary?.netCoins || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {(gamingSummary?.netCoins || 0) >= 0 ? '+' : ''}
+                        {(gamingSummary?.netCoins || 0).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Best Game Highlight Card */}
+                  {gamingSummary?.bestGame ? (
+                    <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 border border-amber-300 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-amber-400 text-amber-950 flex items-center justify-center shrink-0 shadow-xs">
+                          <Award className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-black uppercase tracking-wide text-amber-800">
+                            🏅 Best Game (सबसे बेहतर गेम)
+                          </div>
+                          <div className="text-sm font-black text-slate-900 truncate">
+                            {gamingSummary.bestGame.gameName}
+                          </div>
+                          <div className="text-[11px] font-bold text-amber-900 tabular-nums">
+                            {gamingSummary.bestGame.wins}/{gamingSummary.bestGame.played} Wins ·{' '}
+                            {gamingSummary.bestGame.winRate}% Win Rate
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] font-bold text-slate-500">Net Profit</div>
+                        <div className="text-xs font-black text-emerald-700 tabular-nums">
+                          {gamingSummary.bestGame.netCoins >= 0 ? '+' : ''}
+                          {gamingSummary.bestGame.netCoins} 🪙
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500 text-center">
+                      कोई भी गेम खेलें — आपका Best Game और Win Rate अपने-आप यहाँ दिखेगा!
+                    </div>
+                  )}
+
+                  {/* Per-Game Breakdown */}
+                  {gamingSummary && gamingSummary.perGameStats.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-black text-slate-700 uppercase tracking-wide">
+                        🎮 Game-wise Performance ({gamingSummary.perGameStats.length})
+                      </div>
+                      <div className="space-y-1.5">
+                        {gamingSummary.perGameStats.map((g) => (
+                          <div
+                            key={g.gameId}
+                            className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-black text-slate-900 truncate">{g.gameName}</div>
+                              <div className="text-[10px] text-slate-500 font-semibold tabular-nums">
+                                {g.played} Played · {g.wins}W / {g.losses}L ({g.winRate}%)
+                              </div>
+                            </div>
+                            <div
+                              className={`font-mono font-black text-xs tabular-nums ${
+                                g.netCoins >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {g.netCoins >= 0 ? '+' : ''}
+                              {g.netCoins} 🪙
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Recent Match History */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-black text-slate-700 uppercase tracking-wide">
+                      📜 Recent Matches ({gamePlayList.length})
+                    </div>
+                    {gamePlayList.length === 0 ? (
+                      <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 text-center">
+                        अभी तक कोई गेम मैच रिकॉर्ड नहीं है।
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                        {gamePlayList.slice(0, 25).map((m) => (
+                          <div
+                            key={m.id}
+                            className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                                    m.result === 'win'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : m.result === 'loss'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {m.result}
+                                </span>
+                                <span className="font-bold text-slate-900 truncate">{m.gameName}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                                {m.details || 'Match Played'} · {new Date(m.playedAt).toLocaleString('hi-IN')}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0 font-mono text-[11px] font-black tabular-nums">
+                              {m.wonCoins > 0 ? (
+                                <span className="text-emerald-700">+{m.wonCoins} 🪙</span>
+                              ) : m.betCoins > 0 ? (
+                                <span className="text-rose-600">-{m.betCoins} 🪙</span>
+                              ) : (
+                                <span className="text-slate-500">FREE</span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => {
                       setActiveSheet(null);
                       onSelectTab('gaming-room');
                     }}
-                    className="w-full py-2.5 rounded-xl bg-[#2874f0] text-white text-xs font-black cursor-pointer"
+                    className="w-full py-2.5 rounded-xl bg-[#2874f0] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    🎮 Games &amp; Ranking देखें
+                    <Gamepad2 className="w-4 h-4" />
+                    <span>Games &amp; Arena में जाएं</span>
                   </button>
+                </div>
+              )}
+
+              {activeSheet === 'coins' && (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] font-bold text-amber-800">Current Coin Balance</div>
+                      <div className="text-2xl font-black text-amber-950 tabular-nums">
+                        🪙 {(user.coins || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSheet(null);
+                        onOpenRecharge();
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#fb641b] text-white text-xs font-black cursor-pointer"
+                    >
+                      + Add Coins
+                    </button>
+                  </div>
+
+                  {/* Filter Chips */}
+                  <div className="grid grid-cols-4 gap-1.5 text-[11px] font-bold">
+                    {([
+                      ['all', 'All'],
+                      ['credit', 'Credits (+)'],
+                      ['debit', 'Debits (-)'],
+                      ['admin', 'Admin Grants'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setCoinFilter(key)}
+                        className={`py-1.5 rounded-lg border cursor-pointer transition ${
+                          coinFilter === key
+                            ? 'bg-[#2874f0] border-[#2874f0] text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(() => {
+                    const filteredTx = coinHistory.filter((tx) => {
+                      if (coinFilter === 'credit') return tx.type === 'credit';
+                      if (coinFilter === 'debit') return tx.type === 'debit';
+                      if (coinFilter === 'admin') return tx.category === 'admin_adjustment';
+                      return true;
+                    });
+                    if (filteredTx.length === 0) {
+                      return (
+                        <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+                          इस फ़िल्टर में कोई कॉइन ट्रांज़ैक्शन नहीं मिला।
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="space-y-2 max-h-[48dvh] overflow-y-auto pr-0.5">
+                        {filteredTx.map((tx) => {
+                          const isCredit = tx.type === 'credit';
+                          const isAdminTx = tx.category === 'admin_adjustment';
+                          return (
+                            <div
+                              key={tx.id}
+                              className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-2.5 ${
+                                isAdminTx
+                                  ? 'bg-amber-50/70 border-amber-300'
+                                  : 'bg-white border-slate-200'
+                              }`}
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <div
+                                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                    isCredit
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-rose-100 text-rose-700'
+                                  }`}
+                                >
+                                  {isCredit ? (
+                                    <ArrowDownLeft className="w-4 h-4" />
+                                  ) : (
+                                    <ArrowUpRight className="w-4 h-4" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-black text-slate-900">
+                                      {tx.description}
+                                    </span>
+                                    {isAdminTx && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[9px] font-black uppercase">
+                                        ADMIN
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap tabular-nums">
+                                    <Clock className="w-3 h-3" />
+                                    <span>{new Date(tx.timestamp).toLocaleString('hi-IN')}</span>
+                                    <span>·</span>
+                                    <span>
+                                      Bal: {tx.balanceBefore.toLocaleString()} →{' '}
+                                      <strong className="text-slate-700">
+                                        {tx.balanceAfter.toLocaleString()}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                              <div
+                                className={`font-mono font-black text-xs shrink-0 tabular-nums ${
+                                  isCredit ? 'text-emerald-700' : 'text-rose-600'
+                                }`}
+                              >
+                                {isCredit ? '+' : '-'}
+                                {tx.amount.toLocaleString()} 🪙
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {activeSheet === 'gifts' && (
+                <GiftHistoryView
+                  userId={user.userId}
+                  userName={user.fullName}
+                  initialData={profileBundle?.giftHistory}
+                  variant="sheet"
+                  onOpenGiftWall={() => {
+                    setActiveSheet(null);
+                    setShowGiftWallModal(true);
+                  }}
+                  onGiftSummarySync={(summary) =>
+                    setProfileBundle((prev) =>
+                      prev ? { ...prev, giftHistory: summary } : prev
+                    )
+                  }
+                />
+              )}
+
+              {activeSheet === 'rooms' && (
+                <div className="space-y-3">
+                  {joinedRoomsList.length === 0 ? (
+                    <div className="p-6 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-2.5">
+                      <Radio className="w-7 h-7 text-indigo-400 mx-auto" />
+                      <div className="text-xs font-bold text-slate-600">
+                        आपने अभी तक किसी वॉइस रूम में प्रवेश नहीं किया है।
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSheet(null);
+                          onSelectTab('gaming-voice');
+                        }}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-black cursor-pointer"
+                      >
+                        🎙️ Live Voice Rooms एक्सप्लोर करें
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[55dvh] overflow-y-auto pr-0.5">
+                      {joinedRoomsList.map((rm) => (
+                        <div
+                          key={rm.roomId || rm.roomAddress}
+                          className="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-black text-slate-900 truncate">
+                                {rm.title || `Room #${rm.roomAddress || rm.roomId}`}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px] font-bold">
+                                #{rm.roomAddress || rm.roomId}
+                              </span>
+                              {rm.isVipRoom && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-black">
+                                  👑 VIP
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
+                              {rm.hostName && <span>Host: {rm.hostName}</span>}
+                              <span>· Visits: x{rm.visitCount || 1}</span>
+                              <span>· Last: {new Date(rm.lastVisitedAt).toLocaleString('hi-IN')}</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const code = rm.roomAddress || rm.roomId;
+                              setActiveSheet(null);
+                              if (onOpenVoiceRoom) {
+                                onOpenVoiceRoom(code);
+                              } else {
+                                onSelectTab('gaming-voice');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black shrink-0 cursor-pointer"
+                          >
+                            Enter Room
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

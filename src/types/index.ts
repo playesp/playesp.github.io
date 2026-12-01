@@ -237,6 +237,76 @@ export interface UserProfile {
   referralClicks?: number;
   referralClickHistory?: Array<{ date: string; count: number }>;
   registeredFromHost?: string;
+
+  // Persistent Joined Rooms & Admin Account Control
+  joinedRooms?: JoinedRoomRecord[];
+  isFrozen?: boolean;
+  frozenReason?: string;
+  frozenAt?: string;
+}
+
+export interface JoinedRoomRecord {
+  roomId: string;
+  roomAddress: string;
+  title: string;
+  topic?: string;
+  category?: string;
+  hostUserId?: string;
+  hostName: string;
+  hostAvatar?: string;
+  isVipRoom?: boolean;
+  joinedAt: string;
+  lastVisitedAt: string;
+  visitCount: number;
+}
+
+export interface PerGameStatSummary {
+  gameId: string;
+  gameName: string;
+  played: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  totalBet: number;
+  totalWon: number;
+  netCoins: number;
+  lastPlayedAt: string;
+}
+
+export interface UserGamingSummary {
+  totalPlayed: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  winRate: number;
+  totalCoinsWon: number;
+  totalCoinsBet: number;
+  netCoins: number;
+  bestGame: PerGameStatSummary | null;
+  perGameStats: PerGameStatSummary[];
+}
+
+export interface UserCompleteProfileBundle {
+  success: boolean;
+  user: UserProfile;
+  coinTransactions: CoinTransactionRecord[];
+  giftHistory: {
+    sent: GiftHistoryRecord[];
+    received: GiftHistoryRecord[];
+    all: GiftHistoryRecord[];
+    totalSentCoins: number;
+    totalReceivedCharms: number;
+    totalSentCount?: number;
+    totalReceivedCount?: number;
+    totalCashbackCoins?: number;
+    ledgerSource?: string;
+    resolvedUserId?: string;
+    ledgerUpdatedAt?: string;
+  };
+  gamePlayHistory: GamePlayRecord[];
+  joinedRooms: JoinedRoomRecord[];
+  gamingSummary: UserGamingSummary;
 }
 
 export interface HomeSliderPhoto {
@@ -611,6 +681,11 @@ export interface GiftHistoryRecord {
   quantity: number;
   coinCost: number;
   charmValue: number;
+  unitCoinCost?: number;
+  cashbackCoins?: number;
+  coinsSpent?: number;
+  charmsEarned?: number;
+  ledgerVerified?: boolean;
   senderId: string;
   senderName: string;
   senderAvatar?: string;
@@ -744,6 +819,7 @@ export interface CustomVoiceRoom {
   maxAdminSlots?: number;
   activeStageGame?: {
     gameKey: string;
+    gameTitle?: string;
     startedByUserId: string;
     startedByName: string;
     startedAt: string;

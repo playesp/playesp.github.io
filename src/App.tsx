@@ -55,7 +55,7 @@ export default function App() {
   const [adminPassword, setAdminPassword] = useState<string>(() => api.getStoredAdminPass());
   
   // If user is already logged in, start on dashboard (or voice room if ?room= deep-link is present)
-  const [initialRoomCode] = useState<string>(() => {
+  const [initialRoomCode, setInitialRoomCode] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       return (params.get('room') || '').trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
@@ -275,8 +275,12 @@ export default function App() {
             setRejectedNoticeUser(check.user);
           }
           // If this stored user was marked pending-sync locally, clear resolved pending entry
-          if (unsynced.some(u => u.userId.toLowerCase() === check.user!.userId.toLowerCase())) {
-            api.dismissUnsyncedLocalRegistration(check.user.userId);
+          const matchedPending = unsynced.find((u) => {
+            const uid = (u.partialUser?.userId || u.formData?.preferredUserId || u.formData?.userId || '').toLowerCase();
+            return uid === check.user!.userId.toLowerCase();
+          });
+          if (matchedPending) {
+            api.dismissUnsyncedLocalRegistration(matchedPending.id);
             setPendingSyncList(api.getUnsyncedLocalRegistrations());
           }
         } else if (check.sessionTerminated) {
@@ -292,9 +296,16 @@ export default function App() {
           } else if (stored?.userId) {
             setPendingSyncList([
               {
-                id: stored.userId,
-                userId: stored.userId,
-                payload: stored,
+                id: `local-session-${stored.userId}`,
+                formData: {
+                  ...stored,
+                  preferredUserId: stored.userId,
+                  preferredGamingId: stored.gamingId,
+                  preferredRoomAddress: stored.roomAddress,
+                },
+                partialUser: stored,
+                serverSynced: false,
+                cloudSynced: false,
                 createdAt: stored.createdAt || new Date().toISOString(),
                 lastAttemptAt: new Date().toISOString(),
                 errorMessage: check.message || 'सर्वर से डेटा सिंक नहीं हो पाया। कृपया पुनः सिंक करें।',
@@ -734,6 +745,16 @@ export default function App() {
         </div>
       )}
 
+      {/* Frozen Account Warning Banner */}
+      {currentUser?.isFrozen && (
+        <div className="bg-rose-600 text-white px-4 py-2 text-center text-xs font-bold flex items-center justify-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            खाता फ्रोज़न (Frozen): {currentUser.frozenReason || 'एडमिन द्वारा गेम, गिफ्ट व निकासी अस्थायी रूप से रोकी गई है।'}
+          </span>
+        </div>
+      )}
+
       {/* Main Content View Container */}
       <main
         className={
@@ -1026,6 +1047,15 @@ export default function App() {
             onShowIdCard={() => setIdCardModalOpen(true)}
             onOpenAdmin={() => setCurrentTab('admin')}
             onLogout={handleUserLogout}
+            onOpenVoiceRoom={(roomCode) => {
+              const clean = (roomCode || '').trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+              if (clean) setInitialRoomCode(clean);
+              setGamingInitialSubTab('voice_room');
+              setActiveGamingSubTab('voice_room');
+              setGamingNavPulse(p => p + 1);
+              setCurrentTab('gaming-room');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
         )}
 
@@ -1362,6 +1392,12 @@ export default function App() {
             <div className="space-y-2.5 max-h-60 overflow-y-auto">
               {pendingSyncList.map((entry) => {
                 const isBusy = retryingSyncId === entry.id;
+                const displayData = entry.partialUser || entry.formData || {};
+                const displayUserId =
+                  entry.partialUser?.userId ||
+                  entry.formData?.preferredUserId ||
+                  entry.formData?.userId ||
+                  entry.id;
                 return (
                   <div
                     key={entry.id}
@@ -1370,14 +1406,14 @@ export default function App() {
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <p className="font-bold text-[#212121]">
-                          {entry.payload?.fullName || entry.userId}
+                          {displayData.fullName || displayUserId}
                         </p>
                         <p className="font-mono text-[11px] text-[#2874f0] font-semibold">
-                          ID: {entry.userId} · {entry.payload?.phone || ''}
+                          ID: {displayUserId} · {displayData.phone || ''}
                         </p>
                       </div>
                       <span className="px-2 py-0.5 rounded-xs bg-white border border-amber-300 text-[10px] font-bold text-amber-800">
-                        {entry.payload?.chosenServiceCode || 'ESP'}
+                        {displayData.chosenServiceCode || 'ESP'}
                       </span>
                     </div>
                     {entry.errorMessage && (

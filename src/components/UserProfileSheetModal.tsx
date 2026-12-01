@@ -25,9 +25,13 @@ import {
   Trash2,
   Plus,
   MapPin as MapPinIcon,
+  Coins,
+  Gamepad2,
+  Clock,
+  Award,
 } from 'lucide-react';
 import { getRelationshipTokenSpec } from '../config/espSocialCatalog.ts';
-import type { UserProfile, Moment } from '../types/index.ts';
+import type { UserProfile, Moment, UserCompleteProfileBundle } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { syncUserToFirestore } from '../services/firebase.ts';
 import { showToast } from '../services/toast.ts';
@@ -35,6 +39,7 @@ import { AvatarFrame, type FrameVariant } from './AvatarFrame.tsx';
 import { getFrameByVariant, getVipConfig } from '../config/economy.ts';
 import { FacebookPhotoCropModal } from './FacebookPhotoCropModal.tsx';
 import { GiftWallModal, type GiftWallEntry } from './GiftWallModal.tsx';
+import { GiftHistoryView } from './GiftHistoryView.tsx';
 import { FacebookMomentComposerModal } from './FacebookMomentComposerModal.tsx';
 import { MomentPostContent } from './MomentPostContent.tsx';
 import { getMomentTextClasses } from '../config/momentStyles.ts';
@@ -145,6 +150,8 @@ export const UserProfileSheetModal: React.FC<UserProfileSheetModalProps> = ({
   const [deletingMomentId, setDeletingMomentId] = useState<string | null>(null);
   const [showGiftWallModal, setShowGiftWallModal] = useState(false);
   const [showCharmChartModal, setShowCharmChartModal] = useState(false);
+  const [profileBundle, setProfileBundle] = useState<UserCompleteProfileBundle | null>(null);
+  const [ledgerDrawerTab, setLedgerDrawerTab] = useState<'coins' | 'gifts' | 'rooms' | 'gaming' | null>(null);
 
   // Edit profile form state
   const [editFullName, setEditFullName] = useState('');
@@ -213,7 +220,14 @@ export const UserProfileSheetModal: React.FC<UserProfileSheetModalProps> = ({
     setMode(initialMode);
     setEditError(null);
     setPreviewMoment(null);
+    setLedgerDrawerTab(null);
     loadRichProfile(uid, initialProfile || (uid === currentUser.userId ? currentUser : null));
+    api
+      .getCompleteProfileBundle(uid)
+      .then((bundle) => {
+        if (bundle) setProfileBundle(bundle);
+      })
+      .catch(() => {});
   }, [isOpen, targetUserId, initialMode, currentUser.userId]);
 
   const isOwnProfile =
@@ -1110,6 +1124,84 @@ export const UserProfileSheetModal: React.FC<UserProfileSheetModalProps> = ({
                   )}
                 </div>
 
+                {/* Row 5B: GAMING STATUS, BEST GAME, JOINED ROOMS & LEDGERS */}
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Gamepad2 className="w-4 h-4 text-[#2874f0]" />
+                      <h3 className="text-sm sm:text-base font-black text-slate-900">
+                        Gaming Status &amp; Ledgers
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLedgerDrawerTab('gaming')}
+                      className="text-xs font-bold text-[#2874f0] hover:underline cursor-pointer"
+                    >
+                      Details ›
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-bold text-slate-500">Played</div>
+                      <div className="text-sm font-black text-slate-900 tabular-nums">
+                        {profileBundle?.gamingSummary?.totalPlayed ?? 0}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-[10px] font-bold text-emerald-700">Wins / Rate</div>
+                      <div className="text-sm font-black text-emerald-900 tabular-nums">
+                        {profileBundle?.gamingSummary?.wins ?? 0} ({profileBundle?.gamingSummary?.winRate ?? 0}%)
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-bold text-amber-800">Best Game</div>
+                      <div className="text-[11px] font-black text-amber-950 truncate">
+                        {profileBundle?.gamingSummary?.bestGame?.gameName || '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {isOwnProfile && (
+                    <div className="grid grid-cols-3 gap-2 text-[11px] font-black">
+                      <button
+                        type="button"
+                        onClick={() => setLedgerDrawerTab('coins')}
+                        className="p-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 flex flex-col items-center gap-0.5 cursor-pointer transition"
+                      >
+                        <Coins className="w-4 h-4 text-amber-600" />
+                        <span>Coin History</span>
+                        <span className="text-[9px] font-bold text-amber-700 tabular-nums">
+                          {profileBundle?.coinTransactions?.length ?? 0} Tx
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLedgerDrawerTab('gifts')}
+                        className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-900 flex flex-col items-center gap-0.5 cursor-pointer transition"
+                      >
+                        <Gift className="w-4 h-4 text-rose-600" />
+                        <span>Sent / Recv</span>
+                        <span className="text-[9px] font-bold text-rose-700 tabular-nums">
+                          {profileBundle?.giftHistory?.all?.length ?? 0} Logs
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLedgerDrawerTab('rooms')}
+                        className="p-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 flex flex-col items-center gap-0.5 cursor-pointer transition"
+                      >
+                        <Radio className="w-4 h-4 text-indigo-600" />
+                        <span>Joined Rooms</span>
+                        <span className="text-[9px] font-bold text-indigo-700 tabular-nums">
+                          {profileBundle?.joinedRooms?.length ?? 0} Rooms
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {/* Row 6: GIFT WALL SECTION (Interactive Full Catalog + Lit Counter) */}
                 <div className="space-y-2.5 pt-2">
                   <div className="flex items-center justify-between">
@@ -1808,6 +1900,134 @@ export const UserProfileSheetModal: React.FC<UserProfileSheetModalProps> = ({
               : undefined
           }
         />
+        {ledgerDrawerTab && (
+          <div className="fixed inset-0 z-[70] bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden max-h-[85dvh] flex flex-col">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <h4 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
+                  {ledgerDrawerTab === 'coins' && '🪙 Real Coin History'}
+                  {ledgerDrawerTab === 'gifts' && '🎁 Gift Sent & Received History'}
+                  {ledgerDrawerTab === 'rooms' && '🎙️ Joined Voice Rooms'}
+                  {ledgerDrawerTab === 'gaming' && '🏆 Complete Gaming Status'}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setLedgerDrawerTab(null)}
+                  className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto space-y-2.5 text-xs">
+                {ledgerDrawerTab === 'coins' && (
+                  (profileBundle?.coinTransactions || []).length === 0 ? (
+                    <p className="text-center text-slate-500 py-6">कोई कॉइन ट्रांज़ैक्शन नहीं मिला।</p>
+                  ) : (
+                    (profileBundle?.coinTransactions || []).map((tx) => (
+                      <div
+                        key={tx.id}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                          tx.category === 'admin_adjustment' ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{tx.description}</div>
+                          <div className="text-[10px] text-slate-500 flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            <span>{new Date(tx.timestamp).toLocaleString('hi-IN')}</span>
+                            <span>· Bal: {tx.balanceBefore} → {tx.balanceAfter}</span>
+                          </div>
+                        </div>
+                        <span className={`font-mono font-black shrink-0 ${tx.type === 'credit' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                          {tx.type === 'credit' ? '+' : '-'}{tx.amount} 🪙
+                        </span>
+                      </div>
+                    ))
+                  )
+                )}
+                {ledgerDrawerTab === 'gifts' && (
+                  <GiftHistoryView
+                    userId={displayData.userId}
+                    userName={displayData.fullName}
+                    initialData={profileBundle?.giftHistory}
+                    variant="sheet"
+                    onOpenGiftWall={() => {
+                      setLedgerDrawerTab(null);
+                      setShowGiftWallModal(true);
+                    }}
+                  />
+                )}
+                {ledgerDrawerTab === 'rooms' && (
+                  (profileBundle?.joinedRooms || []).length === 0 ? (
+                    <p className="text-center text-slate-500 py-6">अभी तक कोई वॉइस रूम जॉइन नहीं किया है।</p>
+                  ) : (
+                    (profileBundle?.joinedRooms || []).map((rm) => (
+                      <div key={rm.roomId || rm.roomAddress} className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">
+                            {rm.title || `Room #${rm.roomAddress || rm.roomId}`} <span className="font-mono text-indigo-600">#{rm.roomAddress || rm.roomId}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            Visits: x{rm.visitCount || 1} · {new Date(rm.lastVisitedAt).toLocaleString('hi-IN')}
+                          </div>
+                        </div>
+                        {onVisitVoiceRoom && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLedgerDrawerTab(null);
+                              onClose();
+                              onVisitVoiceRoom(rm.roomAddress || rm.roomId);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-black shrink-0 cursor-pointer"
+                          >
+                            Enter
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )
+                )}
+                {ledgerDrawerTab === 'gaming' && (
+                  <div className="space-y-2.5">
+                    {profileBundle?.gamingSummary?.bestGame && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex items-center gap-2">
+                        <Award className="w-5 h-5 text-amber-600 shrink-0" />
+                        <div>
+                          <div className="text-[10px] font-black text-amber-800">BEST GAME</div>
+                          <div className="font-black text-slate-900">
+                            {profileBundle.gamingSummary.bestGame.gameName} ({profileBundle.gamingSummary.bestGame.winRate}% Win)
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {(profileBundle?.gamePlayHistory || []).length === 0 ? (
+                      <p className="text-center text-slate-500 py-4">कोई गेम रिकॉर्ड नहीं मिला।</p>
+                    ) : (
+                      (profileBundle?.gamePlayHistory || []).slice(0, 20).map((m) => (
+                        <div key={m.id} className="p-2.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 truncate">
+                              <span className={`mr-1.5 px-1.5 py-0.2 rounded text-[9px] font-black uppercase ${m.result === 'win' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                {m.result}
+                              </span>
+                              {m.gameName}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">{new Date(m.playedAt).toLocaleString('hi-IN')}</div>
+                          </div>
+                          <span className={`font-mono font-black shrink-0 ${m.wonCoins > 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {m.wonCoins > 0 ? `+${m.wonCoins} 🪙` : m.betCoins > 0 ? `-${m.betCoins} 🪙` : 'FREE'}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         <CharmTierChartModal
           isOpen={showCharmChartModal}
           charms={displayData.charms || 0}

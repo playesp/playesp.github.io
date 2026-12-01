@@ -186,7 +186,11 @@
         "tasksCompletedCount": { "type": "number" },
         "totalGamesPlayed": { "type": "number" },
         "totalGamesWon": { "type": "number" },
+        "totalGamesLost": { "type": "number" },
+        "totalCoinsWon": { "type": "number" },
+        "totalCoinsSpent": { "type": "number" },
         "unlockedRooms": { "type": "array" },
+        "joinedRoomsCount": { "type": "number" },
         "roomTheme": { "type": "string", "maxLength": 64 },
         "clanName": { "type": "string", "maxLength": 100 },
         "avatar": { "type": "string", "maxLength": 500 },
@@ -211,11 +215,112 @@
         "verifiedAt": { "type": "string", "maxLength": 64 },
         "rejectionReason": { "type": "string", "maxLength": 500 },
         "rejectedAt": { "type": "string", "maxLength": 64 },
+        "isFrozen": { "type": "boolean" },
+        "frozenReason": { "type": "string", "maxLength": 500 },
+        "frozenAt": { "type": "string", "maxLength": 64 },
         "password": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["vaultKey", "userId", "updatedAt"]
+    },
+    "DeviceHistoryVault": {
+      "title": "DeviceHistoryVault",
+      "description": "Credential-hashed cross-device real ledger vault (coin history, gift sent/received, gameplay history, joined rooms)",
+      "type": "object",
+      "properties": {
+        "vaultKey": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "coinTransactions": { "type": "array" },
+        "giftHistory": { "type": "array" },
+        "gamePlayHistory": { "type": "array" },
+        "joinedRooms": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["vaultKey", "userId", "updatedAt"]
+    },
+    "CloudCoinTransaction": {
+      "title": "CloudCoinTransaction",
+      "description": "Cross-origin immutable coin credit/debit audit record bridged to Admin Panel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["credit", "debit"] },
+        "category": { "type": "string", "maxLength": 64 },
+        "categoryLabel": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "balanceBefore": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "description": { "type": "string", "maxLength": 400 },
+        "timestamp": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "type", "amount", "balanceBefore", "balanceAfter", "timestamp"]
+    },
+    "CloudGiftHistory": {
+      "title": "CloudGiftHistory",
+      "description": "Cross-origin immutable gift sent & received record bridged to Admin Panel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "giftId": { "type": "string", "maxLength": 64 },
+        "giftName": { "type": "string", "maxLength": 120 },
+        "giftIcon": { "type": "string", "maxLength": 32 },
+        "quantity": { "type": "number" },
+        "coinCost": { "type": "number" },
+        "charmValue": { "type": "number" },
+        "senderId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "recipientId": { "type": "string", "maxLength": 64 },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "context": { "type": "string", "enum": ["voice_room", "family_chat", "profile"] },
+        "roomId": { "type": "string", "maxLength": 64 },
+        "familyId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "giftName", "quantity", "coinCost", "senderId", "recipientName", "createdAt"]
+    },
+    "CloudGamePlayHistory": {
+      "title": "CloudGamePlayHistory",
+      "description": "Cross-origin immutable gameplay match & result record bridged to Admin Panel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "gameId": { "type": "string", "maxLength": 64 },
+        "gameName": { "type": "string", "maxLength": 100 },
+        "betCoins": { "type": "number" },
+        "wonCoins": { "type": "number" },
+        "netChange": { "type": "number" },
+        "result": { "type": "string", "enum": ["win", "loss", "draw", "reward"] },
+        "durationSeconds": { "type": "number" },
+        "details": { "type": "string", "maxLength": 300 },
+        "playedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "gameName", "betCoins", "wonCoins", "result", "playedAt"]
+    },
+    "CloudJoinedRoom": {
+      "title": "CloudJoinedRoom",
+      "description": "Cross-origin user joined voice/game room record synchronized for Admin Panel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "roomId": { "type": "string", "maxLength": 64 },
+        "roomAddress": { "type": "string", "maxLength": 24 },
+        "title": { "type": "string", "maxLength": 160 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 32 },
+        "hostUserId": { "type": "string", "maxLength": 64 },
+        "hostName": { "type": "string", "maxLength": 120 },
+        "isVipRoom": { "type": "boolean" },
+        "joinedAt": { "type": "string", "maxLength": 64 },
+        "lastVisitedAt": { "type": "string", "maxLength": 64 },
+        "visitCount": { "type": "number" }
+      },
+      "required": ["id", "userId", "roomId", "roomAddress", "title", "joinedAt", "lastVisitedAt", "visitCount"]
     },
     "CloudPlanUpgrade": {
       "title": "CloudPlanUpgrade",
@@ -601,6 +706,26 @@
     "/device_sync_vault/{vaultKey}": {
       "schema": "DeviceSyncVault",
       "description": "Credential-hashed cross-device user state snapshot (no list allowed)"
+    },
+    "/device_history_vault/{vaultKey}": {
+      "schema": "DeviceHistoryVault",
+      "description": "Credential-hashed cross-device real ledger history snapshot (no list allowed)"
+    },
+    "/cloud_coin_transactions/{txId}": {
+      "schema": "CloudCoinTransaction",
+      "description": "Cross-origin coin credit/debit ledger synced to Admin Panel"
+    },
+    "/cloud_gift_history/{giftId}": {
+      "schema": "CloudGiftHistory",
+      "description": "Cross-origin gift sent & received ledger synced to Admin Panel"
+    },
+    "/cloud_gameplay_history/{playId}": {
+      "schema": "CloudGamePlayHistory",
+      "description": "Cross-origin gameplay match & result ledger synced to Admin Panel"
+    },
+    "/cloud_joined_rooms/{joinId}": {
+      "schema": "CloudJoinedRoom",
+      "description": "Cross-origin joined room participation tracker synced to Admin Panel"
     },
     "/cloud_plan_upgrades/{upgradeId}": {
       "schema": "CloudPlanUpgrade",

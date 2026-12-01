@@ -64,40 +64,42 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fadeIn overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-md w-full max-w-xl shadow-xl relative max-h-[92vh] flex flex-col overflow-hidden text-[#212121] my-auto">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-fadeIn overflow-y-auto">
+      <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-xl shadow-2xl relative max-h-[92dvh] flex flex-col overflow-hidden text-[#212121] my-auto">
         
-        {/* Modal Header */}
-        <div className="px-5 py-4 bg-[#2874f0] flex items-center justify-between shrink-0 text-white">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-md bg-white flex items-center justify-center shadow-2xs text-[#2874f0] font-bold text-xl">
-              📞
+        {/* Modal Header (div:nth-of-type(1)) */}
+        <div className="px-5 py-4 bg-gradient-to-r from-[#1d63dc] via-[#2874f0] to-[#1a56db] flex items-center justify-between gap-3 shrink-0 text-white border-b border-blue-500/30">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center shadow-xs text-[#2874f0] shrink-0">
+              <Phone className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-base sm:text-lg font-bold text-white uppercase tracking-tight">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
                   ESP आधिकारिक हेल्पलाइन व सपोर्ट
                 </h2>
-                <span className="text-[10px] bg-[#ffe500] text-[#212121] px-2 py-0.5 rounded-sm font-bold">
+                <span className="text-[10px] bg-[#ffe500] text-[#1e293b] px-2 py-0.5 rounded-md font-extrabold">
                   24x7 HELP
                 </span>
               </div>
-              <p className="text-[11px] text-blue-100">
+              <p className="text-[11px] text-blue-100/95 mt-0.5">
                 24x7 छात्र सहायता केंद्र • त्वरित समाधान
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-sm bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+            aria-label="Close helpline"
+            className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition cursor-pointer shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-5 overflow-y-auto space-y-4 flex-1">
+        {/* Modal Body (div:nth-of-type(2)) */}
+        <div className="p-5 overflow-y-auto space-y-4 flex-1 bg-[#f8fafc]">
           
           {/* Quick Action Buttons */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -106,16 +108,16 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
               href={`https://api.whatsapp.com/send?phone=91${settings.whatsappNumber}&text=${encodeURIComponent('नमस्ते ESP सपोर्ट, मुझे एडमिशन व अर्निंग के बारे में जानकारी चाहिए।')}`}
               target="_blank"
               rel="noreferrer"
-              className="p-3.5 rounded-md bg-emerald-50 border border-emerald-200 hover:border-[#388e3c] transition flex items-center space-x-3 shadow-2xs group cursor-pointer"
+              className="p-3.5 rounded-xl bg-white border border-emerald-200/90 hover:border-[#388e3c] hover:shadow-sm transition-all flex items-center gap-3 shadow-2xs group cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-sm bg-[#388e3c] flex items-center justify-center text-white shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#388e3c] flex items-center justify-center text-white shrink-0 shadow-2xs">
                 <MessageCircle className="w-5 h-5" />
               </div>
-              <div>
-                <p className="text-xs font-bold text-[#212121] group-hover:text-[#388e3c] transition">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#212121] group-hover:text-[#388e3c] transition">
                   व्हाट्सएप लाइव चैट
                 </p>
-                <p className="text-[11px] text-[#388e3c] font-mono font-semibold">
+                <p className="text-[11px] text-[#388e3c] font-mono font-semibold mt-0.5">
                   +91 {settings.whatsappNumber}
                 </p>
               </div>
@@ -124,16 +126,16 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
             {/* Helpline Call */}
             <a
               href={`tel:+91${settings.whatsappNumber}`}
-              className="p-3.5 rounded-md bg-blue-50 border border-blue-200 hover:border-[#2874f0] transition flex items-center space-x-3 shadow-2xs group cursor-pointer"
+              className="p-3.5 rounded-xl bg-white border border-blue-200/90 hover:border-[#2874f0] hover:shadow-sm transition-all flex items-center gap-3 shadow-2xs group cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-sm bg-[#2874f0] flex items-center justify-center text-white shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#2874f0] flex items-center justify-center text-white shrink-0 shadow-2xs">
                 <Phone className="w-5 h-5" />
               </div>
-              <div>
-                <p className="text-xs font-bold text-[#212121] group-hover:text-[#2874f0] transition">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#212121] group-hover:text-[#2874f0] transition">
                   हेल्पलाइन डायरेक्ट कॉल
                 </p>
-                <p className="text-[11px] text-[#2874f0] font-mono font-semibold">
+                <p className="text-[11px] text-[#2874f0] font-mono font-semibold mt-0.5">
                   सुबह 9:00 - रात 9:00
                 </p>
               </div>
@@ -141,9 +143,9 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
           </div>
 
           {/* Official Email & UPI Details */}
-          <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-3 text-xs">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <span className="text-slate-600 flex items-center space-x-1.5 font-semibold">
+          <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <span className="text-slate-600 flex items-center gap-1.5 font-semibold">
                 <Mail className="w-4 h-4 text-[#2874f0]" />
                 <span>ईमेल सपोर्ट:</span>
               </span>
@@ -152,16 +154,17 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
               </a>
             </div>
 
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <span className="text-slate-600 flex items-center space-x-1.5 font-semibold">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <span className="text-slate-600 flex items-center gap-1.5 font-semibold">
                 <ShieldCheck className="w-4 h-4 text-[#388e3c]" />
                 <span>आधिकारिक UPI ID:</span>
               </span>
-              <div className="flex items-center space-x-2">
+              <div className="flex items-center gap-2">
                 <span className="font-mono text-[#388e3c] font-bold">{settings.adminUpiId}</span>
                 <button
+                  type="button"
                   onClick={handleCopyUpi}
-                  className="p-1.5 rounded-sm bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                  className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 cursor-pointer transition"
                   title="Copy UPI"
                 >
                   {copiedUpi ? <Check className="w-3.5 h-3.5 text-[#388e3c]" /> : <Copy className="w-3.5 h-3.5" />}
@@ -169,34 +172,35 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between">
-              <span className="text-slate-600 flex items-center space-x-1.5 font-semibold">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-600 flex items-center gap-1.5 font-semibold">
                 <Clock className="w-4 h-4 text-[#fb641b]" />
                 <span>मुख्यालय पता:</span>
               </span>
-              <span className="text-[#212121] font-medium">{settings.contactAddress}</span>
+              <span className="text-[#212121] font-medium text-right">{settings.contactAddress}</span>
             </div>
           </div>
 
           {/* Frequently Asked Questions */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#2874f0] flex items-center space-x-1.5">
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#2874f0] flex items-center gap-1.5">
               <HelpCircle className="w-4 h-4" />
               <span>अक्सर पूछे जाने वाले सवाल (FAQ):</span>
             </h3>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {faqs.map((f, i) => (
-                <div key={i} className="rounded-md bg-[#f9fafb] border border-slate-200 overflow-hidden">
+                <div key={i} className="rounded-xl bg-white border border-slate-200/90 overflow-hidden shadow-2xs">
                   <button
+                    type="button"
                     onClick={() => setOpenFaq(openFaq === i ? null : i)}
-                    className="w-full text-left p-3 text-xs font-bold text-[#212121] hover:text-[#2874f0] flex items-center justify-between cursor-pointer"
+                    className="w-full text-left p-3.5 text-xs font-bold text-[#212121] hover:text-[#2874f0] flex items-center justify-between gap-2 cursor-pointer transition-colors"
                   >
                     <span>{f.q}</span>
-                    {openFaq === i ? <ChevronUp className="w-3.5 h-3.5 text-[#2874f0]" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-500" />}
+                    {openFaq === i ? <ChevronUp className="w-4 h-4 text-[#2874f0] shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
                   </button>
                   {openFaq === i && (
-                    <div className="px-3 pb-3 pt-2 text-xs text-slate-700 leading-relaxed border-t border-slate-200 bg-white">
+                    <div className="px-3.5 pb-3.5 pt-2.5 text-xs text-slate-600 leading-relaxed border-t border-slate-100 bg-slate-50/70">
                       {f.a}
                     </div>
                   )}
@@ -207,11 +211,12 @@ export const HelplineModal: React.FC<HelplineModalProps> = ({
 
         </div>
 
-        {/* Modal Footer */}
-        <div className="px-5 py-3 bg-[#f9fafb] border-t border-slate-200 flex justify-end shrink-0">
+        {/* Modal Footer (div:nth-of-type(3)) */}
+        <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex justify-end shrink-0">
           <button
+            type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-sm bg-[#2874f0] hover:bg-[#1e60d5] text-white font-bold text-xs transition cursor-pointer"
+            className="px-5 py-2 rounded-lg bg-[#2874f0] hover:bg-[#1e60d5] text-white font-bold text-xs shadow-xs transition cursor-pointer"
           >
             बंद करें (Close)
           </button>

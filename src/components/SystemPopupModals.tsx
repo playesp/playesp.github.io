@@ -1206,41 +1206,44 @@ export const MoreOptionsPopupModal: React.FC<MoreOptionsPopupModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[95] bg-slate-950/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn">
-      <div className="esp-popup-card max-w-xl bg-white border border-slate-200 overflow-hidden flex flex-col rounded-t-2xl sm:rounded-2xl">
-        <div className="bg-gradient-to-r from-[#2874f0] to-[#1a56db] text-white p-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#ffe500] text-[#212121] flex items-center justify-center shrink-0">
+      <div className="esp-popup-card max-w-xl bg-white border border-slate-200/90 overflow-hidden flex flex-col rounded-t-2xl sm:rounded-2xl shadow-2xl">
+        {/* Header (div:nth-of-type(1)) */}
+        <div className="bg-gradient-to-r from-[#1d63dc] via-[#2874f0] to-[#1a56db] text-white px-5 py-4 flex items-center justify-between gap-3 border-b border-blue-500/30">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#ffe500] text-[#1e293b] flex items-center justify-center shadow-xs shrink-0">
               <Grid className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-black truncate">{title}</h3>
-              <p className="text-[11px] text-blue-100 truncate">{subtitle}</p>
+              <h3 className="text-sm sm:text-base font-extrabold tracking-tight truncate">{title}</h3>
+              <p className="text-[11px] text-blue-100/95 truncate mt-0.5">{subtitle}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="btn-3d p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0"
+            aria-label="Close system menu"
+            className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer shrink-0 transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Built-in Quick Search inside System Menu Popup (keeps top header ultra clean) */}
-        <div className="px-3.5 sm:px-4 pt-3 pb-1 bg-white">
+        {/* Built-in Quick Search inside System Menu Popup (div:nth-of-type(2)) */}
+        <div className="px-4 sm:px-5 py-3 bg-[#f8fafc] border-b border-slate-200/80">
           <div className="relative flex items-center">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="सिस्टम मेन्यू खोजें (SWI, NWI, Games, Legal, Helpline...)"
-              className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-100 border border-slate-200 focus:border-[#2874f0] focus:bg-white text-xs text-[#212121] outline-none"
+              className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-white border border-slate-200 focus:border-[#2874f0] focus:ring-2 focus:ring-blue-500/15 text-xs text-[#212121] placeholder:text-slate-400 outline-none shadow-2xs transition"
             />
           </div>
         </div>
 
-        <div className="p-3.5 sm:p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[65dvh]">
+        {/* System Options Grid (div:nth-of-type(3)) */}
+        <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[65dvh] bg-white">
           {filteredItems.map(item => (
             <button
               key={item.id}
@@ -1249,31 +1252,31 @@ export const MoreOptionsPopupModal: React.FC<MoreOptionsPopupModalProps> = ({
                 onClose();
                 item.onClick();
               }}
-              className="btn-3d p-3 rounded-xl bg-slate-50 hover:bg-[#f5f8ff] border border-slate-200 hover:border-[#2874f0] flex items-center justify-between gap-2.5 text-left cursor-pointer"
+              className="group p-3 rounded-xl bg-slate-50/80 hover:bg-[#f5f8ff] border border-slate-200/90 hover:border-[#2874f0]/60 hover:shadow-xs flex items-center justify-between gap-2.5 text-left cursor-pointer transition-all"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 text-[#2874f0]">
+                <div className="w-9 h-9 rounded-lg bg-white border border-slate-200/90 group-hover:border-blue-200 shadow-2xs flex items-center justify-center shrink-0 text-[#2874f0] transition-colors">
                   {item.icon}
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-black text-[#212121] truncate">{item.label}</span>
+                    <span className="text-xs font-extrabold text-[#212121] group-hover:text-[#2874f0] truncate transition-colors">{item.label}</span>
                     {item.badge && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#ffe500] text-[#212121] text-[9px] font-black shrink-0">
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#ffe500] text-[#1e293b] text-[9px] font-extrabold shrink-0">
                         {item.badge}
                       </span>
                     )}
                   </div>
                   {item.subLabel && (
-                    <p className="text-[10.5px] text-slate-500 truncate">{item.subLabel}</p>
+                    <p className="text-[10.5px] text-slate-500 truncate mt-0.5">{item.subLabel}</p>
                   )}
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-[#2874f0] group-hover:translate-x-0.5 shrink-0 transition-all" />
             </button>
           ))}
           {filteredItems.length === 0 && (
-            <div className="col-span-full py-6 text-center text-xs text-slate-500">
+            <div className="col-span-full py-8 text-center text-xs text-slate-500 font-medium">
               कोई विकल्प नहीं मिला — दूसरा शब्द लिखें
             </div>
           )}

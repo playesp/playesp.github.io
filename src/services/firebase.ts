@@ -815,8 +815,14 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
     tasksCompletedCount: nonNegativeNumber(userData.tasksCompletedCount, 0),
     totalGamesPlayed: nonNegativeNumber(userData.totalGamesPlayed, 0),
     totalGamesWon: nonNegativeNumber(userData.totalGamesWon, 0),
+    totalGamesLost: nonNegativeNumber(userData.totalGamesLost, 0),
+    totalCoinsWon: nonNegativeNumber(userData.totalCoinsWon, 0),
+    totalCoinsSpent: nonNegativeNumber(userData.totalCoinsSpent, 0),
+    joinedRoomsCount: Array.isArray(userData.joinedRooms)
+      ? userData.joinedRooms.length
+      : nonNegativeNumber(userData.joinedRoomsCount, 0),
     unlockedRooms: Array.isArray(userData.unlockedRooms)
-      ? userData.unlockedRooms.filter((r: unknown): r is string => typeof r === 'string' && r.length > 0).slice(0, 30)
+      ? userData.unlockedRooms.filter((r: unknown): r is string => typeof r === 'string' && r.trim().length > 0).slice(0, 30)
       : ['default_dark'],
     roomTheme: clampString(userData.roomTheme, 64) || 'default_dark',
     clanName: clampString(userData.clanName, 100),
@@ -826,7 +832,7 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
     gender: clampString(userData.gender, 24),
     location: clampString(userData.location, 100),
     friendsList: Array.isArray(userData.friendsList)
-      ? userData.friendsList.filter((f: unknown): f is string => typeof f === 'string' && f.length > 0).slice(0, 500)
+      ? userData.friendsList.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 500)
       : [],
     todayActiveness: nonNegativeNumber(userData.todayActiveness, 0),
     loginStreak: nonNegativeNumber(userData.loginStreak, 0),
@@ -846,6 +852,9 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
     verifiedAt: clampString(userData.verifiedAt, 64),
     rejectionReason: clampString(userData.rejectionReason, 500),
     rejectedAt: clampString(userData.rejectedAt, 64),
+    isFrozen: Boolean(userData.isFrozen),
+    frozenReason: clampString(userData.frozenReason, 500),
+    frozenAt: clampString(userData.frozenAt, 64),
     password: clampString(pass, 128),
     createdAt: clampString(userData.createdAt, 64) || nowIso,
     updatedAt: nowIso,
@@ -917,6 +926,346 @@ export async function pullUserFromDeviceVault(identifier: string, password: stri
     }
   }
   return null;
+}
+
+// ======================== CROSS-DEVICE HISTORY VAULT & CLOUD ACTIVITY LEDGER ========================
+
+function sanitizeCompactCoinTx(tx: any, fallbackUserId: string) {
+  if (!tx || !tx.id) return null;
+  const uid = sanitizeFirestoreId(tx.userId || fallbackUserId);
+  return {
+    id: sanitizeFirestoreId(tx.id),
+    userId: uid,
+    userName: clampString(tx.userName, 120),
+    type: tx.type === 'debit' ? 'debit' : 'credit',
+    category: clampString(tx.category, 64) || 'admin_adjustment',
+    categoryLabel: clampString(tx.categoryLabel, 120) || 'Coin Update',
+    amount: nonNegativeNumber(tx.amount, 0),
+    balanceBefore: nonNegativeNumber(tx.balanceBefore, 0),
+    balanceAfter: nonNegativeNumber(tx.balanceAfter, 0),
+    description: clampString(tx.description, 400),
+    timestamp: clampString(tx.timestamp, 64) || new Date().toISOString(),
+  };
+}
+
+function sanitizeCompactGiftRecord(gift: any) {
+  if (!gift || !gift.id) return null;
+  const senderId = sanitizeFirestoreId(gift.senderId || 'unknown');
+  return {
+    id: sanitizeFirestoreId(gift.id),
+    giftId: clampString(gift.giftId, 64),
+    giftName: clampString(gift.giftName, 120) || 'Gift',
+    giftIcon: clampString(gift.giftIcon, 32) || '🎁',
+    quantity: Math.max(1, nonNegativeNumber(gift.quantity, 1)),
+    coinCost: nonNegativeNumber(gift.coinCost, 0),
+    charmValue: nonNegativeNumber(gift.charmValue, 0),
+    senderId,
+    senderName: clampString(gift.senderName, 120),
+    recipientId: clampString(gift.recipientId, 64),
+    recipientName: clampString(gift.recipientName, 120) || 'Player',
+    context:
+      gift.context === 'family_chat' || gift.context === 'profile' ? gift.context : 'voice_room',
+    roomId: clampString(gift.roomId, 64),
+    familyId: clampString(gift.familyId, 64),
+    createdAt: clampString(gift.createdAt, 64) || new Date().toISOString(),
+  };
+}
+
+function sanitizeCompactGamePlay(play: any, fallbackUserId: string) {
+  if (!play || !play.id) return null;
+  const uid = sanitizeFirestoreId(play.userId || fallbackUserId);
+  const result =
+    play.result === 'win' || play.result === 'loss' || play.result === 'draw' || play.result === 'reward'
+      ? play.result
+      : Number(play.wonCoins || 0) >= Number(play.betCoins || 0)
+      ? 'win'
+      : 'loss';
+  const betCoins = nonNegativeNumber(play.betCoins, 0);
+  const wonCoins = nonNegativeNumber(play.wonCoins, 0);
+  return {
+    id: sanitizeFirestoreId(play.id),
+    userId: uid,
+    userName: clampString(play.userName, 120),
+    gameId: clampString(play.gameId, 64),
+    gameName: clampString(play.gameName, 100) || 'ESP Game',
+    betCoins,
+    wonCoins,
+    netChange: Number.isFinite(Number(play.netChange)) ? Number(play.netChange) : wonCoins - betCoins,
+    result,
+    durationSeconds: nonNegativeNumber(play.durationSeconds, 0),
+    details: clampString(play.details, 300),
+    playedAt: clampString(play.playedAt, 64) || new Date().toISOString(),
+  };
+}
+
+function sanitizeCompactJoinedRoom(room: any, fallbackUserId: string) {
+  if (!room || (!room.roomId && !room.roomAddress)) return null;
+  const uid = sanitizeFirestoreId(room.userId || fallbackUserId);
+  const roomId = clampString(room.roomId || room.roomAddress, 64) || '10001';
+  const roomAddress = clampString(room.roomAddress || roomId, 24) || '10001';
+  const nowIso = new Date().toISOString();
+  return {
+    id: sanitizeFirestoreId(room.id || `${uid}__${roomId}`),
+    userId: uid,
+    roomId,
+    roomAddress,
+    title: clampString(room.title, 160) || `Room #${roomAddress}`,
+    topic: clampString(room.topic, 160),
+    category: clampString(room.category, 32),
+    hostUserId: clampString(room.hostUserId, 64),
+    hostName: clampString(room.hostName, 120),
+    isVipRoom: Boolean(room.isVipRoom),
+    joinedAt: clampString(room.joinedAt, 64) || nowIso,
+    lastVisitedAt: clampString(room.lastVisitedAt, 64) || nowIso,
+    visitCount: Math.max(1, nonNegativeNumber(room.visitCount, 1)),
+  };
+}
+
+function mergeCompactById<T extends { id?: string }>(
+  primaryList: T[],
+  secondaryList: T[],
+  sortDateField: string,
+  maxItems: number
+): T[] {
+  const map = new Map<string, T>();
+  for (const item of [...primaryList, ...secondaryList]) {
+    if (!item) continue;
+    const key = String(item.id || '').trim().toLowerCase();
+    if (!key) continue;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, item);
+    } else {
+      const eVisits = Number((existing as any).visitCount || 0);
+      const nVisits = Number((item as any).visitCount || 0);
+      const eTime = Date.parse(String((existing as any)[sortDateField] || '')) || 0;
+      const nTime = Date.parse(String((item as any)[sortDateField] || '')) || 0;
+      if (nVisits > eVisits || nTime >= eTime) {
+        map.set(key, {
+          ...existing,
+          ...item,
+          ...(Math.max(eVisits, nVisits) > 0 ? { visitCount: Math.max(eVisits, nVisits) } : {}),
+        });
+      }
+    }
+  }
+  return Array.from(map.values())
+    .sort((a: any, b: any) => {
+      const ta = Date.parse(String(a[sortDateField] || '')) || 0;
+      const tb = Date.parse(String(b[sortDateField] || '')) || 0;
+      return tb - ta;
+    })
+    .slice(0, maxItems);
+}
+
+export async function pushHistoryVault(
+  userData: any,
+  histories: {
+    coinTransactions?: any[];
+    giftHistory?: any[];
+    gamePlayHistory?: any[];
+    joinedRooms?: any[];
+  },
+  passwordOverride?: string
+): Promise<boolean> {
+  if (!userData || !userData.userId) return false;
+  const pass = String(passwordOverride || userData.password || '').trim();
+  if (!pass) return false;
+
+  const safeUserId = sanitizeFirestoreId(userData.userId);
+  const primaryVaultKey = await makeVaultKey(safeUserId, pass);
+  const ref = doc(db, 'device_history_vault', primaryVaultKey);
+
+  try {
+    const existingSnap = await getDoc(ref).catch(() => null);
+    const existing = existingSnap && existingSnap.exists() ? existingSnap.data() : {};
+
+    const nextCoins = (histories.coinTransactions || [])
+      .map((t) => sanitizeCompactCoinTx(t, safeUserId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const prevCoins = (Array.isArray(existing.coinTransactions) ? existing.coinTransactions : [])
+      .map((t: any) => sanitizeCompactCoinTx(t, safeUserId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const nextGifts = (histories.giftHistory || [])
+      .map((g) => sanitizeCompactGiftRecord(g))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const prevGifts = (Array.isArray(existing.giftHistory) ? existing.giftHistory : [])
+      .map((g: any) => sanitizeCompactGiftRecord(g))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const nextPlays = (histories.gamePlayHistory || [])
+      .map((p) => sanitizeCompactGamePlay(p, safeUserId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const prevPlays = (Array.isArray(existing.gamePlayHistory) ? existing.gamePlayHistory : [])
+      .map((p: any) => sanitizeCompactGamePlay(p, safeUserId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const roomSource = histories.joinedRooms ?? userData.joinedRooms ?? [];
+    const nextRooms = (Array.isArray(roomSource) ? roomSource : [])
+      .map((r) => sanitizeCompactJoinedRoom(r, safeUserId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const prevRooms = (Array.isArray(existing.joinedRooms) ? existing.joinedRooms : [])
+      .map((r: any) => sanitizeCompactJoinedRoom(r, safeUserId))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    await setDoc(ref, {
+      vaultKey: primaryVaultKey,
+      userId: safeUserId,
+      coinTransactions: mergeCompactById(nextCoins, prevCoins, 'timestamp', 120),
+      giftHistory: mergeCompactById(nextGifts, prevGifts, 'createdAt', 120),
+      gamePlayHistory: mergeCompactById(nextPlays, prevPlays, 'playedAt', 120),
+      joinedRooms: mergeCompactById(nextRooms, prevRooms, 'lastVisitedAt', 40),
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pullHistoryVault(
+  identifier: string,
+  password: string
+): Promise<{
+  coinTransactions: any[];
+  giftHistory: any[];
+  gamePlayHistory: any[];
+  joinedRooms: any[];
+} | null> {
+  const raw = String(identifier || '').trim();
+  const pass = String(password || '').trim();
+  if (!raw || !pass) return null;
+
+  const candidateIds = new Set<string>([raw.toLowerCase()]);
+  const digits = normalizePhone10(raw);
+  if (digits.length >= 10) candidateIds.add(digits);
+  if (raw.startsWith('@')) candidateIds.add(raw.slice(1).toLowerCase());
+
+  for (const idCandidate of candidateIds) {
+    try {
+      const vaultKey = await makeVaultKey(idCandidate, pass);
+      let targetKey = vaultKey;
+      const syncSnap = await getDoc(doc(db, 'device_sync_vault', vaultKey)).catch(() => null);
+      if (syncSnap && syncSnap.exists()) {
+        const syncData = syncSnap.data();
+        if (syncData.isPointer && syncData.pointerTargetKey) {
+          targetKey = String(syncData.pointerTargetKey);
+        }
+      }
+      const histSnap = await getDoc(doc(db, 'device_history_vault', targetKey));
+      if (histSnap.exists()) {
+        const d = histSnap.data();
+        return {
+          coinTransactions: Array.isArray(d.coinTransactions) ? d.coinTransactions : [],
+          giftHistory: Array.isArray(d.giftHistory) ? d.giftHistory : [],
+          gamePlayHistory: Array.isArray(d.gamePlayHistory) ? d.gamePlayHistory : [],
+          joinedRooms: Array.isArray(d.joinedRooms) ? d.joinedRooms : [],
+        };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+export async function pushCoinTransactionToCloud(tx: any): Promise<boolean> {
+  if (!tx || !tx.id || !tx.userId) return false;
+  try {
+    const clean = sanitizeCompactCoinTx(tx, tx.userId);
+    if (!clean) return false;
+    await setDoc(doc(db, 'cloud_coin_transactions', clean.id), clean);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pushGiftHistoryToCloud(gift: any): Promise<boolean> {
+  if (!gift || !gift.id || !gift.senderId) return false;
+  try {
+    const clean = sanitizeCompactGiftRecord(gift);
+    if (!clean) return false;
+    await setDoc(doc(db, 'cloud_gift_history', clean.id), clean);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pushGamePlayToCloud(play: any): Promise<boolean> {
+  if (!play || !play.id || !play.userId) return false;
+  try {
+    const clean = sanitizeCompactGamePlay(play, play.userId);
+    if (!clean) return false;
+    await setDoc(doc(db, 'cloud_gameplay_history', clean.id), clean);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pushJoinedRoomToCloud(userId: string, roomRecord: any): Promise<boolean> {
+  if (!userId || !roomRecord) return false;
+  try {
+    const clean = sanitizeCompactJoinedRoom(roomRecord, userId);
+    if (!clean) return false;
+    const docId = sanitizeFirestoreId(`${clean.userId}__${clean.roomId}`);
+    await setDoc(doc(db, 'cloud_joined_rooms', docId), {
+      ...clean,
+      id: docId,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchCloudUserActivityForAdmin(
+  userId: string,
+  forceServer = false
+): Promise<{
+  coinTransactions: any[];
+  giftHistory: any[];
+  gamePlayHistory: any[];
+  joinedRooms: any[];
+} | null> {
+  if (!isVerifiedOwnerAdmin() || !userId) return null;
+  const safeUid = sanitizeFirestoreId(userId);
+  const runQ = async (q: ReturnType<typeof query>) => {
+    if (forceServer) {
+      return await getDocsFromServer(q).catch(() => getDocs(q));
+    }
+    return await getDocs(q);
+  };
+
+  try {
+    const [txSnap, sentSnap, recvSnap, playSnap, roomSnap] = await Promise.all([
+      runQ(query(collection(db, 'cloud_coin_transactions'), where('userId', '==', safeUid), limit(150))).catch(() => null),
+      runQ(query(collection(db, 'cloud_gift_history'), where('senderId', '==', safeUid), limit(150))).catch(() => null),
+      runQ(query(collection(db, 'cloud_gift_history'), where('recipientId', '==', safeUid), limit(150))).catch(() => null),
+      runQ(query(collection(db, 'cloud_gameplay_history'), where('userId', '==', safeUid), limit(150))).catch(() => null),
+      runQ(query(collection(db, 'cloud_joined_rooms'), where('userId', '==', safeUid), limit(60))).catch(() => null),
+    ]);
+
+    const sortDesc = (arr: any[], field: string) =>
+      arr.sort((a, b) => (Date.parse(String(b?.[field] || '')) || 0) - (Date.parse(String(a?.[field] || '')) || 0));
+
+    const coinTransactions = sortDesc(txSnap ? txSnap.docs.map(d => d.data()) : [], 'timestamp');
+    const giftMap = new Map<string, any>();
+    for (const d of [...(sentSnap?.docs || []), ...(recvSnap?.docs || [])]) {
+      const val = d.data() as any;
+      if (val?.id) giftMap.set(String(val.id), val);
+    }
+    const giftHistory = sortDesc(Array.from(giftMap.values()), 'createdAt');
+    const gamePlayHistory = sortDesc(playSnap ? playSnap.docs.map(d => d.data()) : [], 'playedAt');
+    const joinedRooms = sortDesc(roomSnap ? roomSnap.docs.map(d => d.data()) : [], 'lastVisitedAt');
+
+    return { coinTransactions, giftHistory, gamePlayHistory, joinedRooms };
+  } catch {
+    return null;
+  }
 }
 
 // ======================== CROSS-ORIGIN CLOUD BRIDGE & ADMIN SYNC ========================

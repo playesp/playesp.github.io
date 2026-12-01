@@ -85,6 +85,7 @@ import { showToast } from '../services/toast.ts';
 import { UserProfileSheetModal, type RichProfileData } from '../components/UserProfileSheetModal.tsx';
 import { FacebookPhotoCropModal } from '../components/FacebookPhotoCropModal.tsx';
 import { MoreOptionsPopupModal, type MoreOptionItem } from '../components/SystemPopupModals.tsx';
+import { GiftHistoryView } from '../components/GiftHistoryView.tsx';
 
 
 export type DashboardTabType =
@@ -96,6 +97,7 @@ export type DashboardTabType =
   | 'wallet'
   | 'transactions'
   | 'coins_ledger'
+  | 'gift_history'
   | 'complaints'
   | 'profile'
   | 'devices';
@@ -816,6 +818,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       onClick: () => setActiveTab('coins_ledger'),
     },
     {
+      id: 'dash-gift-history',
+      label: 'Gift History (Sent & Received)',
+      subLabel: 'भेजे व मिले हुए सभी गिफ्ट्स का वेरिफाइड लेजर',
+      icon: <Gift className="w-4 h-4 text-rose-600" />,
+      onClick: () => setActiveTab('gift_history'),
+    },
+    {
       id: 'dash-complaints',
       label: `Help & Complaints (${complaints.length})`,
       subLabel: 'सपोर्ट टिकट दर्ज करें या स्थिति देखें',
@@ -1163,14 +1172,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           type="button"
           onClick={() => setMoreToolsOpen(true)}
           className={`btn-3d px-3 py-2 min-h-[36px] rounded-lg cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-            ['poster', 'nwi_tree', 'coins_ledger', 'complaints', 'profile', 'devices'].includes(activeTab)
+            ['poster', 'nwi_tree', 'coins_ledger', 'gift_history', 'complaints', 'profile', 'devices'].includes(activeTab)
               ? 'bg-[#fb641b] text-white font-extrabold'
               : 'bg-[#ffe500] text-[#212121] font-extrabold'
           }`}
         >
           <Grid className="w-3.5 h-3.5" />
           <span>
-            {['poster', 'nwi_tree', 'coins_ledger', 'complaints', 'profile', 'devices'].includes(activeTab)
+            {['poster', 'nwi_tree', 'coins_ledger', 'gift_history', 'complaints', 'profile', 'devices'].includes(activeTab)
               ? `⋯ ${activeTab.replace('_', ' ').toUpperCase()}`
               : '⋯ More Tools'}
           </span>
@@ -1301,16 +1310,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               </div>
 
-              <div className="pt-1 flex items-center justify-between gap-2">
+              <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
                 <p className="text-[11px] text-slate-500">
                   केवल वेरिफाइड रियल टास्क (+5 Coins व EXP) पूर्ण करने पर EXP और लेवल बढ़ता है
                 </p>
-                <button
-                  onClick={() => setActiveTab('coins_ledger')}
-                  className="px-2.5 py-1 text-[11px] font-bold text-[#2874f0] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition shrink-0 cursor-pointer"
-                >
-                  Coins Ledger
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => setActiveTab('gift_history')}
+                    className="px-2.5 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition cursor-pointer"
+                  >
+                    Gift History
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('coins_ledger')}
+                    className="px-2.5 py-1 text-[11px] font-bold text-[#2874f0] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition cursor-pointer"
+                  >
+                    Coins Ledger
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2443,6 +2460,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 })
             )}
           </div>
+        </div>
+      )}
+
+      {/* ===================== TAB: GIFT SENT & RECEIVED HISTORY ===================== */}
+      {activeTab === 'gift_history' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 shadow-2xs">
+          <GiftHistoryView
+            userId={user.userId}
+            userName={user.fullName}
+            variant="dashboard"
+          />
         </div>
       )}
 

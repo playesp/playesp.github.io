@@ -305,64 +305,67 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-fadeIn overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-md w-full max-w-4xl shadow-xl relative max-h-[92vh] flex flex-col overflow-hidden text-[#212121] my-auto">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 animate-fadeIn overflow-y-auto">
+      <div className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-4xl shadow-2xl relative max-h-[92dvh] flex flex-col overflow-hidden text-[#212121] my-auto">
 
-        {/* Modal Header */}
-        <div className="px-4 sm:px-6 py-3.5 bg-[#2874f0] text-white border-b border-blue-600 flex items-center justify-between shrink-0">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-md bg-[#ffe500] flex items-center justify-center shadow-xs text-[#212121] font-black text-xl">
-              ⚡
+        {/* Modal Header (div:nth-of-type(1)) */}
+        <div className="px-5 sm:px-6 py-4 bg-gradient-to-r from-[#1d63dc] via-[#2874f0] to-[#1a56db] text-white border-b border-blue-500/30 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#ffe500] flex items-center justify-center shadow-xs text-[#1e293b] shrink-0">
+              <Layers className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-base sm:text-xl font-black text-white uppercase tracking-tight flex items-center gap-2 flex-wrap">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-extrabold text-white tracking-tight flex items-center gap-2 flex-wrap">
                   <span>10 समर्पित अर्निंग सेवाएं</span>
-                  <span className="text-[10px] bg-[#ffe500] text-[#212121] px-2 py-0.5 rounded-xs font-black">
+                  <span className="text-[10px] bg-[#ffe500] text-[#1e293b] px-2 py-0.5 rounded-md font-extrabold tracking-wide uppercase">
                     POP-UP SYSTEM
                   </span>
                 </h2>
               </div>
-              <p className="text-[11px] sm:text-xs text-blue-100 font-medium mt-0.5">
+              <p className="text-[11px] sm:text-xs text-blue-100/95 font-medium mt-0.5 truncate">
                 छात्र-छात्राओं के लिए मात्र ₹10 से शुरू • 100% लीगल व वेरिफाइड इनकम कोर्सेज
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-sm bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition cursor-pointer shrink-0"
             title="बंद करें (Close Pop-up)"
+            aria-label="Close popup"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Main Content Area */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4 bg-[#f1f3f6]">
+        {/* Main Content Area (div:nth-of-type(2)) */}
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 bg-[#f8fafc]">
           
           {/* If detail view is open inside the pop-up */}
           {activeDetailService ? (
             <div className="space-y-4 animate-fadeIn">
               {/* Back to list button */}
               <button
+                type="button"
                 onClick={() => setActiveDetailService(null)}
-                className="inline-flex items-center space-x-2 text-xs font-bold text-[#2874f0] hover:bg-[#f5f8ff] bg-white px-3 py-1.5 rounded-sm border border-slate-300 cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-2 text-xs font-bold text-[#2874f0] hover:bg-blue-50 bg-white px-3.5 py-2 rounded-lg border border-slate-200 cursor-pointer shadow-2xs transition"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>वापस सभी 10 सेवाएं देखें</span>
               </button>
 
               {/* Service Full Card in Pop-up */}
-              <div className={`p-5 sm:p-6 rounded-md bg-gradient-to-br ${activeDetailService.colorGrad} border ${activeDetailService.borderColor} shadow-sm space-y-4`}>
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className={`p-5 sm:p-6 rounded-2xl bg-gradient-to-br ${activeDetailService.colorGrad} border ${activeDetailService.borderColor} shadow-sm space-y-4`}>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/80 pb-4">
                   <div>
-                    <div className="flex items-center space-x-2 flex-wrap">
-                      <span className="text-xl sm:text-2xl">{activeDetailService.num}</span>
-                      <h3 className="text-lg sm:text-2xl font-black text-[#212121]">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-lg sm:text-xl">{activeDetailService.num}</span>
+                      <h3 className="text-lg sm:text-2xl font-extrabold text-[#212121] tracking-tight">
                         {activeDetailService.name}
                       </h3>
-                      <span className={`text-[10px] font-black px-2 py-0.5 rounded-xs shadow-2xs ${activeDetailService.badgeBg}`}>
+                      <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-md shadow-2xs ${activeDetailService.badgeBg}`}>
                         {activeDetailService.minFeeLabel}
                       </span>
                     </div>
@@ -371,32 +374,32 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
                     </p>
                   </div>
 
-                  <div className="text-right bg-[#f5f8ff] p-2.5 rounded-md border border-blue-200">
+                  <div className="text-right bg-[#f5f8ff] px-3 py-2 rounded-xl border border-blue-200/80">
                     <span className="text-[10px] text-slate-600 uppercase font-bold block">दैनिक अर्निंग संभावना</span>
-                    <span className="text-sm sm:text-base font-black text-[#388e3c] font-mono">
+                    <span className="text-sm sm:text-base font-extrabold text-[#388e3c] font-mono">
                       {activeDetailService.dailyPotential}
                     </span>
                   </div>
                 </div>
 
                 <div className="space-y-2">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-700">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
                     📌 सर्विस का मुख्य उद्देश्य (Overview):
                   </h4>
-                  <p className="text-xs sm:text-sm text-[#212121] leading-relaxed bg-[#f9fafb] p-3 rounded-md border border-slate-200">
+                  <p className="text-xs sm:text-sm text-[#212121] leading-relaxed bg-white/90 p-3.5 rounded-xl border border-slate-200/80">
                     {activeDetailService.descriptionHindi}
                   </p>
                 </div>
 
                 {/* What You Learn */}
                 <div className="space-y-2">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-[#2874f0]">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#2874f0]">
                     🎯 इस सर्विस में आप क्या सीखेंगे व करेंगे:
                   </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {activeDetailService.whatYouLearn.map((item, idx) => (
-                      <div key={idx} className="flex items-start space-x-2 text-xs text-[#212121] bg-white p-2.5 rounded-md border border-slate-200">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#388e3c] shrink-0 mt-0.5" />
+                      <div key={idx} className="flex items-start gap-2 text-xs text-[#212121] bg-white p-3 rounded-xl border border-slate-200/80 shadow-2xs">
+                        <CheckCircle2 className="w-4 h-4 text-[#388e3c] shrink-0 mt-0.5" />
                         <span>{item}</span>
                       </div>
                     ))}
@@ -404,12 +407,12 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
                 </div>
 
                 {/* Formula */}
-                <div className="bg-emerald-50 p-3 rounded-md border border-emerald-200 flex items-center justify-between text-xs flex-wrap gap-2">
+                <div className="bg-emerald-50/90 p-3.5 rounded-xl border border-emerald-200/80 flex items-center justify-between text-xs flex-wrap gap-2">
                   <div>
-                    <span className="text-[10px] font-black text-[#388e3c] uppercase block">कमाई का फॉर्मूला (Earning Calculation):</span>
+                    <span className="text-[10px] font-extrabold text-[#388e3c] uppercase block">कमाई का फॉर्मूला (Earning Calculation):</span>
                     <span className="font-semibold text-[#212121]">{activeDetailService.earningsFormula}</span>
                   </div>
-                  <span className="text-[10px] font-bold bg-[#388e3c] text-white px-2.5 py-1 rounded-xs">
+                  <span className="text-[10px] font-bold bg-[#388e3c] text-white px-2.5 py-1 rounded-md">
                     100% लीगल • ₹50 UPI विड्रॉल
                   </span>
                 </div>
@@ -417,8 +420,9 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
                 {/* Action CTA */}
                 <div className="pt-2 flex flex-col sm:flex-row gap-3">
                   <button
+                    type="button"
                     onClick={() => handleEnrollNow(activeDetailService)}
-                    className="flex-1 py-3 px-6 rounded-sm font-black text-sm text-white bg-[#fb641b] hover:bg-[#e5530d] transition shadow-sm flex items-center justify-center space-x-2 cursor-pointer"
+                    className="flex-1 py-3 px-6 rounded-xl font-extrabold text-sm text-white bg-[#fb641b] hover:bg-[#e5530d] transition shadow-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Sparkles className="w-4 h-4" />
                     <span>इस सर्विस में तुरंत एडमिशन लें ({activeDetailService.minFeeLabel})</span>
@@ -426,8 +430,9 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => handleCopyCode(activeDetailService.code)}
-                    className="py-3 px-4 rounded-sm font-bold text-xs bg-[#f1f3f6] hover:bg-slate-200 text-[#212121] border border-slate-300 flex items-center justify-center space-x-1.5 cursor-pointer"
+                    className="py-3 px-4 rounded-xl font-bold text-xs bg-white hover:bg-slate-100 text-[#212121] border border-slate-300 flex items-center justify-center gap-1.5 cursor-pointer transition"
                   >
                     {copiedCode === activeDetailService.code ? <Check className="w-4 h-4 text-[#388e3c]" /> : <Copy className="w-4 h-4" />}
                     <span>{copiedCode === activeDetailService.code ? 'कोड कॉपी हुआ!' : `कोड कॉपी (${activeDetailService.code})`}</span>
@@ -438,7 +443,7 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
           ) : (
             <>
               {/* Category Filter Chips */}
-              <div className="flex flex-wrap items-center gap-2 pb-1">
+              <div className="flex flex-wrap items-center gap-2">
                 {[
                   { id: 'all', label: 'सभी 10 सेवाएं (All 10)', icon: '🌟' },
                   { id: 'beginner', label: 'शुरुआती ₹10 (Beginner)', icon: '🌱' },
@@ -449,11 +454,12 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
                 ].map(tab => (
                   <button
                     key={tab.id}
+                    type="button"
                     onClick={() => setSelectedCategory(tab.id)}
-                    className={`px-3 py-1.5 rounded-sm text-xs font-bold transition cursor-pointer flex items-center space-x-1.5 ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                       selectedCategory === tab.id
-                        ? 'bg-[#2874f0] text-white shadow-xs'
-                        : 'bg-white text-[#212121] hover:bg-[#f5f8ff] border border-slate-300'
+                        ? 'bg-[#2874f0] text-white shadow-sm border border-[#1d63dc]'
+                        : 'bg-white text-slate-700 hover:bg-blue-50/70 hover:text-[#2874f0] border border-slate-200/90'
                     }`}
                   >
                     <span>{tab.icon}</span>
@@ -463,47 +469,50 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
               </div>
 
               {/* 10 Services Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {filteredServices.map((srv) => (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredServices.map((srv, idx) => (
                   <div
                     key={srv.code}
-                    className={`p-4 rounded-md bg-gradient-to-br ${srv.colorGrad} border ${srv.borderColor} shadow-2xs hover:border-[#2874f0] transition group flex flex-col justify-between space-y-3`}
+                    className="p-4 sm:p-5 rounded-xl bg-white border border-slate-200/90 shadow-2xs hover:shadow-md hover:border-[#2874f0]/60 transition-all group flex flex-col justify-between space-y-3.5"
                   >
-                    {/* Top Row: Icon, Code & Fee */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center space-x-2">
-                        <span className="text-xl">{srv.num}</span>
-                        <div>
-                          <h3 className="font-black text-sm text-[#212121] group-hover:text-[#2874f0] transition">
+                    {/* Top Row: Index, Title & Fee */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span className="w-7 h-7 rounded-lg bg-blue-50 border border-blue-100 text-[#2874f0] font-mono text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="font-extrabold text-sm text-[#212121] group-hover:text-[#2874f0] transition truncate">
                             {srv.name}
                           </h3>
-                          <p className="text-[11px] text-[#2874f0] font-semibold">
+                          <p className="text-[11px] text-[#2874f0] font-semibold mt-0.5 line-clamp-1">
                             {srv.hindiName}
                           </p>
                         </div>
                       </div>
 
-                      <span className={`text-[10px] font-black px-2 py-0.5 rounded-xs shrink-0 shadow-2xs ${srv.badgeBg}`}>
+                      <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-md shrink-0 shadow-2xs ${srv.badgeBg}`}>
                         {srv.minFeeLabel}
                       </span>
                     </div>
 
                     {/* Summary */}
-                    <p className="text-xs text-slate-600 leading-snug">
+                    <p className="text-xs text-slate-600 leading-relaxed">
                       {srv.summaryHindi}
                     </p>
 
                     {/* Earning potential badge */}
-                    <div className="bg-[#f5f8ff] px-2.5 py-1.5 rounded-sm border border-blue-100 flex items-center justify-between text-[11px]">
+                    <div className="bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/70 flex items-center justify-between text-[11px] gap-2">
                       <span className="text-slate-600 font-semibold">दैनिक क्षमता:</span>
-                      <span className="text-[#388e3c] font-mono font-bold">{srv.dailyPotential}</span>
+                      <span className="text-[#388e3c] font-mono font-bold text-right">{srv.dailyPotential}</span>
                     </div>
 
                     {/* Action Buttons in Card */}
-                    <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200">
+                    <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
                       <button
+                        type="button"
                         onClick={() => setActiveDetailService(srv)}
-                        className="py-2 px-2.5 rounded-sm text-xs font-bold bg-[#f1f3f6] hover:bg-slate-200 text-[#212121] border border-slate-300 transition flex items-center justify-center space-x-1 cursor-pointer"
+                        className="py-2 px-3 rounded-lg text-xs font-bold bg-slate-100 hover:bg-blue-50 text-slate-800 hover:text-[#2874f0] border border-slate-200/80 transition flex items-center justify-center gap-1.5 cursor-pointer"
                         title="पॉप-अप में पूरा विवरण देखें"
                       >
                         <BookOpen className="w-3.5 h-3.5 text-[#2874f0]" />
@@ -511,12 +520,13 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
                       </button>
 
                       <button
+                        type="button"
                         onClick={() => handleEnrollNow(srv)}
-                        className="py-2 px-2.5 rounded-sm text-xs font-black text-white bg-[#fb641b] hover:bg-[#e5530d] transition shadow-2xs flex items-center justify-center space-x-1 cursor-pointer"
+                        className="py-2 px-3 rounded-lg text-xs font-extrabold text-white bg-[#fb641b] hover:bg-[#e5530d] transition shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer"
                         title="अभी जॉइन करें"
                       >
                         <span>एडमिशन लें</span>
-                        <ArrowRight className="w-3 h-3" />
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -527,17 +537,18 @@ export const ServicesPopUpModal: React.FC<ServicesPopUpModalProps> = ({
 
         </div>
 
-        {/* Modal Footer */}
-        <div className="px-4 sm:px-6 py-3 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-          <div className="flex items-center space-x-2 text-slate-600">
-            <ShieldCheck className="w-4 h-4 text-[#388e3c]" />
+        {/* Modal Footer (div:nth-of-type(3)) */}
+        <div className="px-5 sm:px-6 py-3.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
+          <div className="flex items-center gap-2 text-slate-600 font-medium">
+            <ShieldCheck className="w-4 h-4 text-[#388e3c] shrink-0" />
             <span>100% भारत सरकार के नियमों के अनुरूप • कोई छुपा शुल्क नहीं</span>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={onClose}
-              className="px-4 py-1.5 rounded-sm bg-[#f1f3f6] hover:bg-slate-200 text-[#212121] border border-slate-300 font-bold transition cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 font-bold transition cursor-pointer"
             >
               बंद करें (Close)
             </button>

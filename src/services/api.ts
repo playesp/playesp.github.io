@@ -32,6 +32,10 @@ import type {
   UserWorkspaceState,
   UserSession,
   AdminSession,
+  JoinedRoomRecord,
+  PerGameStatSummary,
+  UserGamingSummary,
+  UserCompleteProfileBundle,
 } from '../types/index.ts';
 import type { VoiceRoomTierId } from '../config/espSocialCatalog.ts';
 import type { TaskEventType, VipTierId } from '../config/economy.ts';
@@ -42,6 +46,13 @@ import {
   reserveUniqueRegistrationIdsInCloud,
   pushDeviceSyncVault,
   pullUserFromDeviceVault,
+  pushHistoryVault,
+  pullHistoryVault,
+  pushCoinTransactionToCloud,
+  pushGiftHistoryToCloud,
+  pushGamePlayToCloud,
+  pushJoinedRoomToCloud,
+  fetchCloudUserActivityForAdmin,
   pushRegistrationToCloudBridge,
   syncUserToFirestore,
   pushPlanUpgradeToCloud,
@@ -144,13 +155,26 @@ function makeJsonResponse(data: any, status = 200): Response {
   });
 }
 
+function withSessionHeader(init?: RequestInit): RequestInit {
+  const token = safeGetStorageItem(SESSION_TOKEN_KEY);
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has('x-session-token')) {
+    headers.set('x-session-token', token);
+  }
+  return {
+    ...(init || {}),
+    headers,
+  };
+}
+
 async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const remoteBase = resolveRemoteBackendUrl();
   const shouldTrySameOriginFirst = !sameOriginStaticDetected && typeof window !== 'undefined';
+  const requestInit = withSessionHeader(init);
 
   if (shouldTrySameOriginFirst) {
     try {
-      const res = await window.fetch(input, init);
+      const res = await window.fetch(input, requestInit);
       const ct = res.headers.get('content-type') || '';
       if (ct.includes('application/json')) {
         return res;
@@ -170,7 +194,7 @@ async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
     try {
       const targetUrl = rewriteApiInput(input, remoteBase);
       const remoteRes = await window.fetch(targetUrl, {
-        ...init,
+        ...requestInit,
         mode: 'cors',
       });
       const rct = remoteRes.headers.get('content-type') || '';
@@ -410,6 +434,227 @@ function resolvePasswordForUser(user: UserProfile, explicitPass?: string): strin
   return matched?.password ? String(matched.password).trim() : '';
 }
 
+interface UserLedgerCache {
+  coinTransactions: CoinTransactionRecord[];
+  giftHistory: GiftHistoryRecord[];
+  gamePlayHistory: GamePlayRecord[];
+  joinedRooms: JoinedRoomRecord[];
+}
+
+function ledgerCacheKey(userId: string): string {
+  return `esp_ledger_cache_${String(userId || '').trim().toLowerCase()}`;
+}
+
+function readLedgerCache(userId: string): UserLedgerCache {
+  if (typeof window === 'undefined' || !userId) {
+    return { coinTransactions: [], giftHistory: [], gamePlayHistory: [], joinedRooms: [] };
+  }
+  try {
+    const raw = localStorage.getItem(ledgerCacheKey(userId));
+    if (!raw) return { coinTransactions: [], giftHistory: [], gamePlayHistory: [], joinedRooms: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      coinTransactions: Array.isArray(parsed?.coinTransactions) ? parsed.coinTransactions : [],
+      giftHistory: Array.isArray(parsed?.giftHistory) ? parsed.giftHistory : [],
+      gamePlayHistory: Array.isArray(parsed?.gamePlayHistory) ? parsed.gamePlayHistory : [],
+      joinedRooms: Array.isArray(parsed?.joinedRooms) ? parsed.joinedRooms : [],
+    };
+  } catch {
+    return { coinTransactions: [], giftHistory: [], gamePlayHistory: [], joinedRooms: [] };
+  }
+}
+
+function mergeUniqueRecords<T extends Record<string, any>>(
+  primary: T[],
+  secondary: T[],
+  dateField: string,
+  maxItems = 150
+): T[] {
+  const map = new Map<string, T>();
+  for (const item of [...(primary || []), ...(secondary || [])]) {
+    if (!item) continue;
+    const rawKey = String(item.id || item.roomId || item.roomAddress || '').trim().toLowerCase();
+    if (!rawKey) continue;
+    const existing = map.get(rawKey);
+    if (!existing) {
+      map.set(rawKey, item);
+    } else {
+      const eVisits = Number(existing.visitCount || 0);
+      const nVisits = Number(item.visitCount || 0);
+      const eTime = Date.parse(String(existing[dateField] || '')) || 0;
+      const nTime = Date.parse(String(item[dateField] || '')) || 0;
+      if (nVisits > eVisits || nTime >= eTime) {
+        map.set(rawKey, {
+          ...existing,
+          ...item,
+          ...(Math.max(eVisits, nVisits) > 0 ? { visitCount: Math.max(eVisits, nVisits) } : {}),
+        });
+      }
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => (Date.parse(String(b[dateField] || '')) || 0) - (Date.parse(String(a[dateField] || '')) || 0))
+    .slice(0, maxItems);
+}
+
+function upsertLedgerCache(
+  userId: string,
+  extras?: Partial<UserLedgerCache>
+): UserLedgerCache {
+  const current = readLedgerCache(userId);
+  const next: UserLedgerCache = {
+    coinTransactions: mergeUniqueRecords(
+      extras?.coinTransactions || [],
+      current.coinTransactions,
+      'timestamp',
+      150
+    ),
+    giftHistory: mergeUniqueRecords(
+      extras?.giftHistory || [],
+      current.giftHistory,
+      'createdAt',
+      150
+    ),
+    gamePlayHistory: mergeUniqueRecords(
+      extras?.gamePlayHistory || [],
+      current.gamePlayHistory,
+      'playedAt',
+      150
+    ),
+    joinedRooms: mergeUniqueRecords(
+      extras?.joinedRooms || [],
+      current.joinedRooms,
+      'lastVisitedAt',
+      50
+    ),
+  };
+  if (typeof window !== 'undefined' && userId) {
+    try {
+      localStorage.setItem(ledgerCacheKey(userId), JSON.stringify(next));
+    } catch {
+      // ignore quota error
+    }
+  }
+  return next;
+}
+
+function computeClientGamingSummary(
+  user: Partial<UserProfile>,
+  playHistory: GamePlayRecord[]
+): UserGamingSummary {
+  const perGameMap = new Map<string, PerGameStatSummary>();
+  let winsFromHistory = 0;
+  let lossesFromHistory = 0;
+  let drawsFromHistory = 0;
+  let totalBetCoins = 0;
+  let totalWonCoins = 0;
+
+  for (const rec of playHistory) {
+    const gameKey = (rec.gameId || rec.gameName || 'game').toLowerCase().trim();
+    const existing = perGameMap.get(gameKey) || {
+      gameId: rec.gameId || gameKey,
+      gameName: rec.gameName || 'ESP Game',
+      played: 0,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      winRate: 0,
+      totalBet: 0,
+      totalWon: 0,
+      netCoins: 0,
+      lastPlayedAt: rec.playedAt,
+    };
+    const bet = Number(rec.betCoins || 0);
+    const won = Number(rec.wonCoins || 0);
+    const net = Number.isFinite(Number(rec.netChange)) ? Number(rec.netChange) : won - bet;
+    const isWin = rec.result === 'win' || rec.result === 'reward' || (won > bet && rec.result !== 'loss');
+    const isDraw = rec.result === 'draw';
+    existing.played += 1;
+    if (isWin) {
+      existing.wins += 1;
+      winsFromHistory += 1;
+    } else if (isDraw) {
+      existing.draws += 1;
+      drawsFromHistory += 1;
+    } else {
+      existing.losses += 1;
+      lossesFromHistory += 1;
+    }
+    existing.totalBet += bet;
+    existing.totalWon += won;
+    existing.netCoins += net;
+    if (!existing.lastPlayedAt || Date.parse(rec.playedAt) > Date.parse(existing.lastPlayedAt)) {
+      existing.lastPlayedAt = rec.playedAt;
+    }
+    existing.winRate = existing.played > 0 ? Math.round((existing.wins / existing.played) * 100) : 0;
+    perGameMap.set(gameKey, existing);
+    totalBetCoins += bet;
+    totalWonCoins += won;
+  }
+
+  const perGameStats = Array.from(perGameMap.values()).sort(
+    (a, b) => (b.wins * 3 + b.netCoins / 100) - (a.wins * 3 + a.netCoins / 100)
+  );
+  const totalPlayed = Math.max(Number(user.totalGamesPlayed || 0), playHistory.length);
+  const wins = Math.max(Number(user.totalGamesWon || 0), winsFromHistory);
+  const losses = Math.max(
+    Number(user.totalGamesLost || 0),
+    lossesFromHistory,
+    Math.max(0, totalPlayed - wins - drawsFromHistory)
+  );
+  const winRate = totalPlayed > 0 ? Math.round((wins / totalPlayed) * 100) : 0;
+  const bestGame = perGameStats.length > 0 ? perGameStats[0] : null;
+  const finalWon = Math.max(Number(user.totalCoinsWon || 0), totalWonCoins);
+  const finalSpent = Math.max(Number(user.totalCoinsSpent || 0), totalBetCoins);
+
+  return {
+    totalPlayed,
+    wins,
+    losses,
+    draws: drawsFromHistory,
+    winRate,
+    totalCoinsWon: finalWon,
+    totalCoinsBet: finalSpent,
+    netCoins: finalWon - finalSpent,
+    bestGame,
+    perGameStats,
+  };
+}
+
+async function syncUserAndHistoryToCloud(
+  user: UserProfile,
+  extras?: Partial<UserLedgerCache>,
+  explicitPass?: string
+): Promise<void> {
+  if (!user || !user.userId) return;
+  const pass = resolvePasswordForUser(user, explicitPass);
+  const cache = upsertLedgerCache(user.userId, {
+    ...extras,
+    joinedRooms: extras?.joinedRooms || user.joinedRooms || [],
+  });
+
+  const tasks: Promise<unknown>[] = [];
+  if (pass) {
+    tasks.push(pushDeviceSyncVault(user, pass).catch(() => false));
+    tasks.push(pushHistoryVault(user, cache, pass).catch(() => false));
+  }
+  for (const tx of extras?.coinTransactions || []) {
+    if (tx?.id) tasks.push(pushCoinTransactionToCloud(tx).catch(() => false));
+  }
+  for (const gift of extras?.giftHistory || []) {
+    if (gift?.id) tasks.push(pushGiftHistoryToCloud(gift).catch(() => false));
+  }
+  for (const play of extras?.gamePlayHistory || []) {
+    if (play?.id) tasks.push(pushGamePlayToCloud(play).catch(() => false));
+  }
+  for (const room of extras?.joinedRooms || []) {
+    if (room?.roomId || room?.roomAddress) {
+      tasks.push(pushJoinedRoomToCloud(user.userId, room).catch(() => false));
+    }
+  }
+  await Promise.allSettled(tasks);
+}
+
 function shouldAdoptCloudUserSnapshot(localUser: UserProfile, cloudUser: any): boolean {
   if (!cloudUser || !cloudUser.userId) return false;
   const localTs = Date.parse(localUser.updatedAt || localUser.createdAt || '') || 0;
@@ -426,8 +671,12 @@ function shouldAdoptCloudUserSnapshot(localUser: UserProfile, cloudUser: any): b
   if (cloudTs > localTs) {
     return (
       cloudUser.status !== localUser.status ||
+      Boolean(cloudUser.isFrozen) !== Boolean(localUser.isFrozen) ||
       Number(cloudUser.coins ?? 0) !== Number(localUser.coins ?? 0) ||
+      Number(cloudUser.charms ?? 0) !== Number(localUser.charms ?? 0) ||
       Number(cloudUser.balance ?? 0) !== Number(localUser.balance ?? 0) ||
+      Number(cloudUser.totalGamesPlayed ?? 0) !== Number(localUser.totalGamesPlayed ?? 0) ||
+      Number(cloudUser.totalGamesWon ?? 0) !== Number(localUser.totalGamesWon ?? 0) ||
       cloudUser.chosenServiceCode !== localUser.chosenServiceCode ||
       cloudUser.vipTier !== localUser.vipTier ||
       cloudUser.roomAddress !== localUser.roomAddress ||
@@ -447,16 +696,41 @@ async function hydrateNewerUserFromCloudVault(
   try {
     const pass = resolvePasswordForUser(localUser, explicitPass);
     if (!pass) return localUser;
-    const cloudVaultUser = await Promise.race([
-      pullUserFromDeviceVault(localUser.userId, pass).catch(() => null),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 2200)),
+    const [cloudVaultUser, cloudHistoryVault] = await Promise.race([
+      Promise.all([
+        pullUserFromDeviceVault(localUser.userId, pass).catch(() => null),
+        pullHistoryVault(localUser.userId, pass).catch(() => null),
+      ]),
+      new Promise<[null, null]>(resolve => setTimeout(() => resolve([null, null]), 2400)),
     ]);
-    if (!cloudVaultUser || !cloudVaultUser.userId) return localUser;
-    if (!shouldAdoptCloudUserSnapshot(localUser, cloudVaultUser)) return localUser;
+
+    if (cloudHistoryVault) {
+      upsertLedgerCache(localUser.userId, cloudHistoryVault);
+    }
+
+    const hasCloudUser = Boolean(cloudVaultUser && cloudVaultUser.userId);
+    const shouldAdoptUser = hasCloudUser && shouldAdoptCloudUserSnapshot(localUser, cloudVaultUser);
+    const hasVaultHistories = Boolean(
+      cloudHistoryVault &&
+        (cloudHistoryVault.coinTransactions.length > 0 ||
+          cloudHistoryVault.giftHistory.length > 0 ||
+          cloudHistoryVault.gamePlayHistory.length > 0 ||
+          cloudHistoryVault.joinedRooms.length > 0)
+    );
+
+    if (!shouldAdoptUser && !hasVaultHistories) return localUser;
+
+    const mergedRooms = mergeUniqueRecords(
+      (cloudHistoryVault?.joinedRooms || []) as JoinedRoomRecord[],
+      localUser.joinedRooms || [],
+      'lastVisitedAt',
+      50
+    );
 
     const mergedCandidate: UserProfile = {
       ...localUser,
-      ...cloudVaultUser,
+      ...(shouldAdoptUser ? cloudVaultUser : {}),
+      ...(mergedRooms.length > 0 ? { joinedRooms: mergedRooms } : {}),
       password: pass,
     };
 
@@ -467,10 +741,11 @@ async function hydrateNewerUserFromCloudVault(
         body: JSON.stringify({
           user: mergedCandidate,
           password: pass,
-          forceCloudMerge: true,
+          forceCloudMerge: shouldAdoptUser,
           preferredToken: sessionToken || undefined,
           deviceId: getOrCreateClientDeviceId(),
           deviceInfo: detectClientDevice(),
+          ...(cloudHistoryVault || {}),
         }),
       });
       const restoreData = await restoreRes.json();
@@ -954,14 +1229,29 @@ export const api = {
         }
       }
 
+      let cloudHistoriesRecovered: UserLedgerCache | null = null;
       if (!recoveredUser) {
-        const cloudVaultUser = await pullUserFromDeviceVault(identifier, password).catch(() => null);
-        if (cloudVaultUser && cloudVaultUser.userId) {
-          recoveredUser = cloudVaultUser as UserProfile;
+        const [cloudVaultUser, cloudHist] = await Promise.all([
+          pullUserFromDeviceVault(identifier, password).catch(() => null),
+          pullHistoryVault(identifier, password).catch(() => null),
+        ]);
+        if (cloudHist) {
+          cloudHistoriesRecovered = cloudHist;
         }
+        if (cloudVaultUser && cloudVaultUser.userId) {
+          recoveredUser = {
+            ...(cloudVaultUser as UserProfile),
+            ...(cloudHist?.joinedRooms?.length ? { joinedRooms: cloudHist.joinedRooms } : {}),
+          };
+        }
+      } else {
+        cloudHistoriesRecovered = await pullHistoryVault(recoveredUser.userId, password).catch(() => null);
       }
 
       if (recoveredUser) {
+        if (cloudHistoriesRecovered) {
+          upsertLedgerCache(recoveredUser.userId, cloudHistoriesRecovered);
+        }
         try {
           const restoreRes = await apiFetch('/api/auth/restore-account', {
             method: 'POST',
@@ -975,6 +1265,7 @@ export const api = {
               deviceInfo,
               replaceSessionId: opts?.replaceSessionId,
               replaceOldestDevice: opts?.replaceOldestDevice,
+              ...(cloudHistoriesRecovered || {}),
             }),
           });
           const restoreData = await restoreRes.json();
@@ -988,7 +1279,7 @@ export const api = {
           if (restoreData.success && restoreData.user) {
             saveUserToLocalBackup(restoreData.user, password);
             this.setStoredUser(restoreData.user, restoreData.sessionToken);
-            void pushDeviceSyncVault(restoreData.user, password).catch(() => {});
+            void syncUserAndHistoryToCloud(restoreData.user, cloudHistoriesRecovered || undefined, password).catch(() => {});
             return restoreData.user;
           }
         } catch (err: any) {
@@ -1007,8 +1298,13 @@ export const api = {
     const sessionToken = this.getStoredSessionToken();
     const deviceId = getOrCreateClientDeviceId();
     const stored = this.getStoredUser();
-    if (stored && workspaceState) {
-      void pushDeviceSyncVault({ ...stored, workspaceState }, stored.password).catch(() => {});
+    if (stored) {
+      const snapshotToFlush = workspaceState ? { ...stored, workspaceState } : stored;
+      void syncUserAndHistoryToCloud(
+        snapshotToFlush,
+        { joinedRooms: snapshotToFlush.joinedRooms || [] },
+        stored.password
+      ).catch(() => {});
     }
     try {
       await apiFetch('/api/auth/logout', {
@@ -1337,6 +1633,51 @@ export const api = {
     return data;
   },
 
+  async getMergedUserFullAudit(userId: string, adminPassword: string) {
+    const [serverAudit, cloudActivity] = await Promise.all([
+      this.getUserFullAudit(userId, adminPassword),
+      fetchCloudUserActivityForAdmin(userId, true).catch(() => null),
+    ]);
+    const coinTransactions = mergeUniqueRecords<CoinTransactionRecord>(
+      serverAudit.coinTransactions || [],
+      cloudActivity?.coinTransactions || [],
+      'timestamp',
+      150
+    );
+    const serverGiftListRaw: GiftHistoryRecord[] = Array.isArray(serverAudit.giftHistory)
+      ? serverAudit.giftHistory
+      : Array.isArray(serverAudit.giftHistory?.all)
+      ? serverAudit.giftHistory.all
+      : [];
+    const giftHistory = mergeUniqueRecords<GiftHistoryRecord>(
+      serverGiftListRaw,
+      cloudActivity?.giftHistory || [],
+      'createdAt',
+      250
+    );
+    const gamePlayHistory = mergeUniqueRecords<GamePlayRecord>(
+      serverAudit.gamePlayHistory || [],
+      cloudActivity?.gamePlayHistory || [],
+      'playedAt',
+      150
+    );
+    const joinedRooms = mergeUniqueRecords<JoinedRoomRecord>(
+      serverAudit.joinedRooms || serverAudit.user?.joinedRooms || [],
+      cloudActivity?.joinedRooms || [],
+      'lastVisitedAt',
+      50
+    );
+    const gamingSummary = computeClientGamingSummary(serverAudit.user || {}, gamePlayHistory);
+    return {
+      ...serverAudit,
+      coinTransactions,
+      giftHistory,
+      gamePlayHistory,
+      joinedRooms,
+      gamingSummary,
+    };
+  },
+
   async updateUserStatus(userId: string, status: string, adminPassword: string, rejectionReason?: string) {
     const res = await apiFetch(`/api/admin/users/${userId}/status`, {
       method: 'POST',
@@ -1538,7 +1879,9 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Game action failed');
     if (data.user) {
       this.setStoredUser(data.user);
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      void syncUserAndHistoryToCloud(data.user, {
+        gamePlayHistory: data.playRecord ? [data.playRecord] : [],
+      }).catch(() => {});
     }
     return data;
   },
@@ -1553,7 +1896,9 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Game action failed');
     if (data.user) {
       this.setStoredUser(data.user);
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      void syncUserAndHistoryToCloud(data.user, {
+        gamePlayHistory: data.playRecord ? [data.playRecord] : [],
+      }).catch(() => {});
     }
     return { ...data, currentCoins: data.newBalance || data.user?.coins || 0 };
   },
@@ -1568,7 +1913,10 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Claim win failed');
     if (data.user) {
       this.setStoredUser(data.user);
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      void syncUserAndHistoryToCloud(data.user, {
+        ...(data.playRecord ? { gamePlayHistory: [data.playRecord] } : {}),
+        ...(data.transaction ? { coinTransactions: [data.transaction] } : {}),
+      }).catch(() => {});
     }
     return data;
   },
@@ -1583,7 +1931,9 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Daily lucky spin failed');
     if (data.user) {
       this.setStoredUser(data.user);
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      void syncUserAndHistoryToCloud(data.user, {
+        ...(data.transaction ? { coinTransactions: [data.transaction] } : {}),
+      }).catch(() => {});
     }
     return data;
   },
@@ -1604,7 +1954,10 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Check-in failed');
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -1621,7 +1974,10 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Quiz submission failed');
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -1633,7 +1989,12 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Skill play reward failed');
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user, {
+        ...(data.playRecord ? { gamePlayHistory: [data.playRecord] } : {}),
+      }).catch(() => {});
+    }
     return data;
   },
 
@@ -1645,7 +2006,10 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Booster purchase failed');
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -1707,7 +2071,16 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Gift send failed');
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      const coinTxs = [data.debitTx, data.cashbackTx].filter(Boolean);
+      void syncUserAndHistoryToCloud(data.user, {
+        ...(data.giftRecord ? { giftHistory: [data.giftRecord] } : {}),
+        ...(coinTxs.length > 0 ? { coinTransactions: coinTxs } : {}),
+      }).catch(() => {});
+    } else if (data.giftRecord) {
+      void pushGiftHistoryToCloud(data.giftRecord).catch(() => {});
+    }
     return data;
   },
 
@@ -1748,20 +2121,121 @@ export const api = {
     return await res.json();
   },
 
-  async getGiftHistory(userId: string): Promise<{
+  async getGiftHistory(
+    userId: string,
+    options?: {
+      context?: 'all' | 'voice_room' | 'family_chat' | 'profile';
+      direction?: 'all' | 'sent' | 'received';
+      q?: string;
+      limit?: number;
+    }
+  ): Promise<{
     success: boolean;
     sent: GiftHistoryRecord[];
     received: GiftHistoryRecord[];
     all: GiftHistoryRecord[];
     totalSentCoins: number;
     totalReceivedCharms: number;
+    totalSentCount: number;
+    totalReceivedCount: number;
+    totalCashbackCoins: number;
+    ledgerSource: string;
+    resolvedUserId: string;
+    ledgerUpdatedAt: string;
   }> {
+    let serverData: any = null;
     try {
-      const res = await apiFetch(`/api/game/gift-history/${encodeURIComponent(userId)}`);
-      return await res.json();
+      const params = new URLSearchParams();
+      if (options?.context && options.context !== 'all') params.set('context', options.context);
+      if (options?.direction && options.direction !== 'all') params.set('direction', options.direction);
+      if (options?.q) params.set('q', options.q);
+      if (options?.limit) params.set('limit', String(options.limit));
+      const qs = params.toString();
+      const res = await apiFetch(
+        `/api/game/gift-history/${encodeURIComponent(userId)}${qs ? `?${qs}` : ''}`
+      );
+      const parsed = await res.json();
+      if (parsed?.success) serverData = parsed;
     } catch {
-      return { success: false, sent: [], received: [], all: [], totalSentCoins: 0, totalReceivedCharms: 0 };
+      serverData = null;
     }
+
+    const stored = this.getStoredUser();
+    const resolvedId = String(
+      serverData?.resolvedUserId ||
+        (stored &&
+        (stored.userId.toLowerCase() === userId.toLowerCase() ||
+          stored.id.toLowerCase() === userId.toLowerCase() ||
+          String(stored.username || '').toLowerCase() === userId.replace(/^@+/, '').toLowerCase())
+          ? stored.userId
+          : userId)
+    );
+    const targetLower = resolvedId.toLowerCase();
+    const isSelf = Boolean(stored && stored.userId.toLowerCase() === targetLower);
+    const pass = isSelf && stored ? resolvePasswordForUser(stored) : '';
+    const vaultHist = pass ? await pullHistoryVault(resolvedId, pass).catch(() => null) : null;
+    const cache = readLedgerCache(resolvedId);
+
+    const hasQueryFilters = Boolean(
+      (options?.context && options.context !== 'all') ||
+        (options?.direction && options.direction !== 'all') ||
+        (options?.q && options.q.trim())
+    );
+
+    const secondaryRecords = hasQueryFilters
+      ? []
+      : [...(vaultHist?.giftHistory || []), ...(cache.giftHistory || [])];
+
+    const mergedAll = mergeUniqueRecords<GiftHistoryRecord>(
+      serverData?.all || [],
+      secondaryRecords,
+      'createdAt',
+      250
+    ).filter(
+      g =>
+        String(g.senderId || '').toLowerCase() === targetLower ||
+        String(g.recipientId || '').toLowerCase() === targetLower
+    );
+
+    if (isSelf && !hasQueryFilters && mergedAll.length > 0) {
+      upsertLedgerCache(resolvedId, { giftHistory: mergedAll });
+    }
+
+    const sent = mergedAll.filter(g => String(g.senderId || '').toLowerCase() === targetLower);
+    const received = mergedAll.filter(g => String(g.recipientId || '').toLowerCase() === targetLower);
+    const computedSentCoins = sent.reduce((s, g) => s + Number(g.coinsSpent ?? g.coinCost ?? 0), 0);
+    const computedRecvCharms = received.reduce((s, g) => s + Number(g.charmsEarned ?? g.charmValue ?? 0), 0);
+    const computedCashback = sent.reduce((s, g) => s + Number(g.cashbackCoins ?? 0), 0);
+
+    return {
+      success: true,
+      sent,
+      received,
+      all: mergedAll,
+      totalSentCoins:
+        typeof serverData?.totalSentCoins === 'number'
+          ? Math.max(serverData.totalSentCoins, computedSentCoins)
+          : computedSentCoins,
+      totalReceivedCharms:
+        typeof serverData?.totalReceivedCharms === 'number'
+          ? Math.max(serverData.totalReceivedCharms, computedRecvCharms)
+          : computedRecvCharms,
+      totalSentCount:
+        typeof serverData?.totalSentCount === 'number'
+          ? Math.max(serverData.totalSentCount, sent.length)
+          : sent.length,
+      totalReceivedCount:
+        typeof serverData?.totalReceivedCount === 'number'
+          ? Math.max(serverData.totalReceivedCount, received.length)
+          : received.length,
+      totalCashbackCoins:
+        typeof serverData?.totalCashbackCoins === 'number'
+          ? Math.max(serverData.totalCashbackCoins, computedCashback)
+          : computedCashback,
+      ledgerSource: String(serverData?.ledgerSource || (vaultHist ? 'cloud_vault' : 'local_cache')),
+      resolvedUserId: resolvedId,
+      ledgerUpdatedAt: String(serverData?.ledgerUpdatedAt || new Date().toISOString()),
+    };
   },
 
   async getCoinRecharges(adminPassword: string) {
@@ -1789,7 +2263,9 @@ export const api = {
       ...(data.user
         ? [
             syncUserToFirestore(data.user, true),
-            pushDeviceSyncVault(data.user, data.user.password),
+            syncUserAndHistoryToCloud(data.user, {
+              coinTransactions: data.transaction ? [data.transaction] : [],
+            }),
           ]
         : []),
     ]);
@@ -1923,7 +2399,19 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, passcode }),
     });
-    return await res.json();
+    const data = await res.json();
+    if (data?.success && data.user) {
+      const stored = this.getStoredUser();
+      if (!stored || stored.userId.toLowerCase() === data.user.userId.toLowerCase()) {
+        this.setStoredUser(data.user);
+      }
+      void syncUserAndHistoryToCloud(data.user, {
+        joinedRooms: data.joinedRoomRecord ? [data.joinedRoomRecord] : data.user.joinedRooms || [],
+      }).catch(() => {});
+    } else if (data?.success && data.joinedRoomRecord) {
+      void pushJoinedRoomToCloud(userId, data.joinedRoomRecord).catch(() => {});
+    }
+    return data;
   },
 
   async leaveVoiceRoom(roomId: string, userId: string) {
@@ -2008,7 +2496,12 @@ export const api = {
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user, {
+        ...(data.transaction ? { coinTransactions: [data.transaction] } : {}),
+      }).catch(() => {});
+    }
     return data;
   },
 
@@ -2031,7 +2524,12 @@ export const api = {
       body: JSON.stringify({ userId, packetId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user, {
+        ...(data.transaction ? { coinTransactions: [data.transaction] } : {}),
+      }).catch(() => {});
+    }
     return data;
   },
 
@@ -2116,11 +2614,11 @@ export const api = {
     return await res.json();
   },
 
-  async setVoiceRoomStageGame(roomId: string, userId: string, gameKey: string | null) {
+  async setVoiceRoomStageGame(roomId: string, userId: string, gameKey: string | null, gameTitle?: string) {
     const res = await apiFetch(`/api/game/voice-rooms/${encodeURIComponent(roomId)}/set-game`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, gameKey }),
+      body: JSON.stringify({ userId, gameKey, gameTitle }),
     });
     return await res.json();
   },
@@ -2290,28 +2788,174 @@ export const api = {
     const data = await res.json();
     if (data.user) {
       this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user, {
+        gamePlayHistory: data.record ? [data.record] : [],
+      }).catch(() => {});
+    } else if (data.record) {
+      void pushGamePlayToCloud(data.record).catch(() => {});
     }
     return data;
   },
 
   async getGamePlayHistory(userId: string): Promise<GamePlayRecord[]> {
+    let serverList: GamePlayRecord[] = [];
     try {
       const res = await apiFetch(`/api/game/history/${encodeURIComponent(userId)}`);
       const data = await res.json();
-      return data.history || [];
+      if (Array.isArray(data.history)) serverList = data.history;
     } catch {
-      return [];
+      serverList = [];
     }
+    const stored = this.getStoredUser();
+    const pass = stored && stored.userId.toLowerCase() === userId.toLowerCase() ? resolvePasswordForUser(stored) : '';
+    const vaultHist = pass ? await pullHistoryVault(userId, pass).catch(() => null) : null;
+    const cache = readLedgerCache(userId);
+    return mergeUniqueRecords<GamePlayRecord>(
+      serverList,
+      [...(vaultHist?.gamePlayHistory || []), ...(cache.gamePlayHistory || [])],
+      'playedAt',
+      150
+    );
   },
 
   async getCoinHistory(userId: string): Promise<CoinTransactionRecord[]> {
+    let serverList: CoinTransactionRecord[] = [];
     try {
       const res = await apiFetch(`/api/game/coin-history/${encodeURIComponent(userId)}`);
       const data = await res.json();
-      return data.transactions || [];
+      if (Array.isArray(data.transactions)) serverList = data.transactions;
     } catch {
-      return [];
+      serverList = [];
     }
+    const stored = this.getStoredUser();
+    const pass = stored && stored.userId.toLowerCase() === userId.toLowerCase() ? resolvePasswordForUser(stored) : '';
+    const vaultHist = pass ? await pullHistoryVault(userId, pass).catch(() => null) : null;
+    const cache = readLedgerCache(userId);
+    return mergeUniqueRecords<CoinTransactionRecord>(
+      serverList,
+      [...(vaultHist?.coinTransactions || []), ...(cache.coinTransactions || [])],
+      'timestamp',
+      150
+    );
+  },
+
+  async getCompleteProfileBundle(userId: string): Promise<UserCompleteProfileBundle> {
+    let serverBundle: any = null;
+    try {
+      const res = await apiFetch(`/api/user/${encodeURIComponent(userId)}/complete-profile-bundle`);
+      const data = await res.json();
+      if (data?.success) serverBundle = data;
+    } catch {
+      serverBundle = null;
+    }
+
+    const stored = this.getStoredUser();
+    const isSelf = stored && stored.userId.toLowerCase() === userId.toLowerCase();
+    const pass = isSelf ? resolvePasswordForUser(stored) : '';
+    const [cloudVaultUser, cloudHistoryVault] = pass
+      ? await Promise.all([
+          pullUserFromDeviceVault(userId, pass).catch(() => null),
+          pullHistoryVault(userId, pass).catch(() => null),
+        ])
+      : [null, null];
+
+    const cache = readLedgerCache(userId);
+    const baseUser: UserProfile = {
+      ...(stored || ({} as UserProfile)),
+      ...(serverBundle?.user || {}),
+      ...(cloudVaultUser && shouldAdoptCloudUserSnapshot((serverBundle?.user || stored || {}) as UserProfile, cloudVaultUser)
+        ? cloudVaultUser
+        : {}),
+    };
+
+    const coinTransactions = mergeUniqueRecords<CoinTransactionRecord>(
+      serverBundle?.coinTransactions || [],
+      [...(cloudHistoryVault?.coinTransactions || []), ...(cache.coinTransactions || [])],
+      'timestamp',
+      150
+    );
+    const canonicalUidLower = String(baseUser.userId || userId).toLowerCase();
+    const serverGiftList: GiftHistoryRecord[] = Array.isArray(serverBundle?.giftHistory)
+      ? serverBundle.giftHistory
+      : Array.isArray(serverBundle?.giftHistory?.all)
+      ? serverBundle.giftHistory.all
+      : [];
+    const giftHistory = mergeUniqueRecords<GiftHistoryRecord>(
+      serverGiftList,
+      [...(cloudHistoryVault?.giftHistory || []), ...(cache.giftHistory || [])],
+      'createdAt',
+      250
+    ).filter(
+      g =>
+        String(g.senderId || '').toLowerCase() === canonicalUidLower ||
+        String(g.recipientId || '').toLowerCase() === canonicalUidLower
+    );
+    const gamePlayHistory = mergeUniqueRecords<GamePlayRecord>(
+      serverBundle?.gamePlayHistory || [],
+      [...(cloudHistoryVault?.gamePlayHistory || []), ...(cache.gamePlayHistory || [])],
+      'playedAt',
+      150
+    );
+    const joinedRooms = mergeUniqueRecords<JoinedRoomRecord>(
+      serverBundle?.joinedRooms || baseUser.joinedRooms || [],
+      [...(cloudHistoryVault?.joinedRooms || []), ...(cache.joinedRooms || [])],
+      'lastVisitedAt',
+      50
+    );
+
+    if (baseUser.userId && joinedRooms.length > 0) {
+      baseUser.joinedRooms = joinedRooms;
+    }
+    if (isSelf && baseUser.userId) {
+      upsertLedgerCache(baseUser.userId, { coinTransactions, giftHistory, gamePlayHistory, joinedRooms });
+      this.setStoredUser({ ...baseUser, password: pass || baseUser.password });
+    }
+
+    const giftSent = giftHistory.filter(g => String(g.senderId || '').toLowerCase() === canonicalUidLower);
+    const giftReceived = giftHistory.filter(g => String(g.recipientId || '').toLowerCase() === canonicalUidLower);
+    const computedSentCoins = giftSent.reduce((sum, g) => sum + Math.max(0, Number(g.coinsSpent ?? g.coinCost ?? 0)), 0);
+    const computedReceivedCharms = giftReceived.reduce((sum, g) => sum + Math.max(0, Number(g.charmsEarned ?? g.charmValue ?? 0)), 0);
+    const computedCashback = giftSent.reduce((sum, g) => sum + Math.max(0, Number(g.cashbackCoins ?? 0)), 0);
+
+    const totalSentCoins =
+      typeof serverBundle?.giftHistory?.totalSentCoins === 'number'
+        ? Math.max(serverBundle.giftHistory.totalSentCoins, computedSentCoins)
+        : computedSentCoins;
+    const totalReceivedCharms =
+      typeof serverBundle?.giftHistory?.totalReceivedCharms === 'number'
+        ? Math.max(serverBundle.giftHistory.totalReceivedCharms, computedReceivedCharms)
+        : computedReceivedCharms;
+
+    return {
+      success: true,
+      user: baseUser,
+      coinTransactions,
+      giftHistory: {
+        sent: giftSent,
+        received: giftReceived,
+        all: giftHistory,
+        totalSentCoins,
+        totalReceivedCharms,
+        totalSentCount:
+          typeof serverBundle?.giftHistory?.totalSentCount === 'number'
+            ? Math.max(serverBundle.giftHistory.totalSentCount, giftSent.length)
+            : giftSent.length,
+        totalReceivedCount:
+          typeof serverBundle?.giftHistory?.totalReceivedCount === 'number'
+            ? Math.max(serverBundle.giftHistory.totalReceivedCount, giftReceived.length)
+            : giftReceived.length,
+        totalCashbackCoins:
+          typeof serverBundle?.giftHistory?.totalCashbackCoins === 'number'
+            ? Math.max(serverBundle.giftHistory.totalCashbackCoins, computedCashback)
+            : computedCashback,
+        ledgerSource: serverBundle?.giftHistory?.ledgerSource || (cloudHistoryVault ? 'cloud_vault' : 'local_cache'),
+        resolvedUserId: baseUser.userId || userId,
+        ledgerUpdatedAt: serverBundle?.giftHistory?.ledgerUpdatedAt || new Date().toISOString(),
+      },
+      gamePlayHistory,
+      joinedRooms,
+      gamingSummary: computeClientGamingSummary(baseUser, gamePlayHistory),
+    };
   },
 
   async getProfileHistory(userId: string): Promise<ProfileAuditRecord[]> {
@@ -2481,7 +3125,7 @@ export const api = {
   },
 
   // ---------------- Admin User Profile Editor ----------------
-  async editUserDetails(userId: string, adminPassword: string, updates: any): Promise<{ success: boolean; message: string; user: UserProfile }> {
+  async editUserDetails(userId: string, adminPassword: string, updates: any): Promise<{ success: boolean; message: string; user: UserProfile; coinTransaction?: CoinTransactionRecord | null }> {
     const res = await apiFetch(`/api/admin/user/${encodeURIComponent(userId)}/edit-details`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -2494,6 +3138,12 @@ export const api = {
         syncUserToFirestore(data.user, true),
         pushDeviceSyncVault(data.user, data.user.password),
         pushPublicSponsorToCloud(data.user),
+        ...(data.coinTransaction
+          ? [
+              pushCoinTransactionToCloud(data.coinTransaction),
+              syncUserAndHistoryToCloud(data.user, { coinTransactions: [data.coinTransaction] }),
+            ]
+          : []),
       ]);
     }
     return data;
@@ -2598,7 +3248,10 @@ export const api = {
       body: JSON.stringify({ userId, taskId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2616,7 +3269,10 @@ export const api = {
       body: JSON.stringify({ userId, threshold }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2634,7 +3290,10 @@ export const api = {
       body: JSON.stringify({ userId, taskId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2654,7 +3313,10 @@ export const api = {
       body: JSON.stringify({ userId, taskId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2671,7 +3333,10 @@ export const api = {
       body: JSON.stringify({ userId, chestId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2690,7 +3355,10 @@ export const api = {
       body: JSON.stringify({ userId, frameVariant }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2705,7 +3373,10 @@ export const api = {
       body: JSON.stringify({ userId, frameVariant }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2723,7 +3394,10 @@ export const api = {
       body: JSON.stringify({ userId, vipTier }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -2741,7 +3415,10 @@ export const api = {
       body: JSON.stringify({ userId, themeId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -3202,7 +3879,10 @@ export const api = {
       body: JSON.stringify({ userId, amount }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -3239,7 +3919,10 @@ export const api = {
       body: JSON.stringify({ userId, eventId }),
     });
     const data = await res.json();
-    if (data.user) this.setStoredUser(data.user);
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserAndHistoryToCloud(data.user).catch(() => {});
+    }
     return data;
   },
 
@@ -3256,6 +3939,7 @@ export const api = {
     user?: UserProfile;
     balanceBefore?: number;
     balanceAfter?: number;
+    transaction?: CoinTransactionRecord;
   }> {
     const res = await apiFetch('/api/admin/users/adjust-coins', {
       method: 'POST',
@@ -3268,6 +3952,10 @@ export const api = {
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
         pushDeviceSyncVault(data.user, data.user.password),
+        ...(data.transaction ? [pushCoinTransactionToCloud(data.transaction)] : []),
+        syncUserAndHistoryToCloud(data.user, {
+          coinTransactions: data.transaction ? [data.transaction] : [],
+        }),
       ]);
     }
     return data;

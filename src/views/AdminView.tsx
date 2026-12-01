@@ -108,6 +108,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
   
   const [selectedAuditUser, setSelectedAuditUser] = useState<any | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [auditSubTab, setAuditSubTab] = useState<'overview' | 'coins' | 'gifts' | 'gaming' | 'rooms'>('overview');
+  const [auditQuickCoinAmt, setAuditQuickCoinAmt] = useState('100');
+  const [auditQuickCoinMode, setAuditQuickCoinMode] = useState<'credit' | 'debit'>('credit');
+  const [auditQuickCoinReason, setAuditQuickCoinReason] = useState('Admin Coin Reward');
+  const [auditQuickCoinBusy, setAuditQuickCoinBusy] = useState(false);
   const [viewingIdCardUser, setViewingIdCardUser] = useState<UserProfile | null>(null);
 
   // SWI 3.3% App Link Share & Plan Upgrades States
@@ -263,6 +268,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
     vipTier: 'none' | 'silver' | 'gold' | 'diamond';
     frameType: string;
     clanName: string;
+    isFrozen: boolean;
+    frozenReason: string;
   } | null>(null);
   const [savingTotalControl, setSavingTotalControl] = useState(false);
 
@@ -1113,6 +1120,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       const updatedUser = res.user;
       if (updatedUser) {
         setUsers(prev => prev.map(u => (u.userId === updatedUser.userId ? { ...u, ...updatedUser } : u)));
+        if (selectedAuditUser && selectedAuditUser.user?.userId === updatedUser.userId) {
+          void handleOpenUserAudit(updatedUser.userId, true);
+        }
       } else {
         await loadAdminData();
       }
@@ -1231,6 +1241,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       vipTier: (u.vipTier as any) || 'none',
       frameType: u.frameType || 'standard',
       clanName: u.clanName || 'Royal Warriors ESP',
+      isFrozen: Boolean(u.isFrozen),
+      frozenReason: u.frozenReason || '',
     });
   };
 
@@ -1260,6 +1272,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
         vipTier: totalControlUser.vipTier,
         frameType: totalControlUser.frameType,
         clanName: totalControlUser.clanName.trim(),
+        isFrozen: totalControlUser.isFrozen,
+        frozenReason: totalControlUser.isFrozen
+          ? (totalControlUser.frozenReason.trim() || 'एडमिन द्वारा खाता अस्थायी रूप से फ्रोज़न किया गया')
+          : '',
       });
       if (res?.success) {
         showToast(
@@ -1310,10 +1326,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
     });
   };
 
-  const handleOpenUserAudit = async (userId: string) => {
+  const handleOpenUserAudit = async (userId: string, preserveTab = false) => {
     setAuditLoading(true);
+    if (!preserveTab) {
+      setAuditSubTab('overview');
+    }
     try {
-      const data = await api.getUserFullAudit(userId, adminPassword);
+      const data = await api.getMergedUserFullAudit(userId, adminPassword);
       if (data.success) {
         setSelectedAuditUser(data);
       }
@@ -1321,6 +1340,98 @@ export const AdminView: React.FC<AdminViewProps> = ({
       showToast(e.message || 'Failed to load user audit', 'error');
     } finally {
       setAuditLoading(false);
+    }
+  };
+
+  const handleToggleFreezeUser = (targetUser: UserProfile) => {
+    const currentlyFrozen = Boolean(targetUser.isFrozen);
+    if (currentlyFrozen) {
+      openActionModal({
+        title: `खाता अनफ्रीज़ करें · ${targetUser.fullName}`,
+        description: `क्या आप ${targetUser.userId} का खाता अनफ्रीज़ (Unfreeze) करना चाहते हैं ताकि यूज़र फिर से गेम्स, गिफ्ट और निकासी कर सके?`,
+        confirmLabel: 'हाँ, Unfreeze करें',
+        variant: 'approve',
+        onConfirm: async () => {
+          const res = await api.editUserDetails(targetUser.userId, adminPassword, {
+            isFrozen: false,
+            frozenReason: '',
+          });
+          if (res?.success) {
+            showToast(`✅ ${targetUser.fullName} का खाता अनफ्रीज़ हो गया!`, 'success');
+            if (res.user) {
+              setUsers(prev => prev.map(u => (u.userId === res.user.userId ? { ...u, ...res.user } : u)));
+            }
+            if (selectedAuditUser?.user?.userId === targetUser.userId) {
+              void handleOpenUserAudit(targetUser.userId, true);
+            }
+          } else {
+            showToast(res?.message || 'अनफ्रीज़ करने में त्रुटि आई', 'error');
+          }
+        },
+      });
+      return;
+    }
+
+    openActionModal({
+      title: `खाता फ्रोज़न (Freeze) करें · ${targetUser.fullName}`,
+      description: 'खाता फ्रोज़न होने पर यूज़र का पूरा डेटा सुरक्षित रहेगा, लेकिन वह गेम्स, गिफ्ट भेजना और कॉइन/वॉलेट निकासी नहीं कर सकेगा।',
+      confirmLabel: '❄️ Freeze करें',
+      variant: 'reject',
+      needsInput: true,
+      inputLabel: 'फ्रोज़न करने का कारण (User को दिखेगा) *',
+      inputPlaceholder: 'उदा. संदिग्ध गतिविधि / नियम उल्लंघन जांच',
+      inputRequired: true,
+      onConfirm: async (reason) => {
+        const res = await api.editUserDetails(targetUser.userId, adminPassword, {
+          isFrozen: true,
+          frozenReason: reason.trim(),
+        });
+        if (res?.success) {
+          showToast(`❄️ ${targetUser.fullName} का खाता फ्रोज़न कर दिया गया!`, 'info');
+          if (res.user) {
+            setUsers(prev => prev.map(u => (u.userId === res.user.userId ? { ...u, ...res.user } : u)));
+          }
+          if (selectedAuditUser?.user?.userId === targetUser.userId) {
+            void handleOpenUserAudit(targetUser.userId, true);
+          }
+        } else {
+          showToast(res?.message || 'फ्रोज़न करने में त्रुटि आई', 'error');
+        }
+      },
+    });
+  };
+
+  const handleAuditQuickCoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedAuditUser?.user?.userId) return;
+    const amt = Math.floor(Number(auditQuickCoinAmt) || 0);
+    if (amt <= 0) {
+      showToast('कृपया 1 या अधिक Coins दर्ज करें', 'error');
+      return;
+    }
+    setAuditQuickCoinBusy(true);
+    try {
+      const res = await api.adminAdjustUserCoins(
+        adminPassword,
+        selectedAuditUser.user.userId,
+        amt,
+        auditQuickCoinMode,
+        auditQuickCoinReason.trim() || 'Admin Coin Adjustment'
+      );
+      if (res?.success) {
+        const updatedU = res.user;
+        if (updatedU) {
+          setUsers(prev => prev.map(u => (u.userId === updatedU.userId ? { ...u, ...updatedU } : u)));
+        }
+        showToast(res.message || '✅ Coins अपडेट व History में सेव हुए!', 'success');
+        await handleOpenUserAudit(selectedAuditUser.user.userId, true);
+      } else {
+        showToast(res?.message || 'Coins अपडेट नहीं हो सके', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'त्रुटि हुई', 'error');
+    } finally {
+      setAuditQuickCoinBusy(false);
     }
   };
 
@@ -2864,156 +2975,395 @@ export const AdminView: React.FC<AdminViewProps> = ({
           {/* Full User Audit & Form Data Modal */}
           {selectedAuditUser && (
             <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-              <div className="bg-white border border-slate-200 rounded-md p-5 sm:p-6 max-w-2xl w-full space-y-4 max-h-[90vh] overflow-y-auto shadow-xl text-[#212121]">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="bg-white border border-slate-200 rounded-md p-5 sm:p-6 max-w-3xl w-full space-y-4 max-h-[92vh] overflow-y-auto shadow-xl text-[#212121]">
+                <div className="flex items-start justify-between border-b border-slate-200 pb-3 gap-2">
                   <div>
-                    <h3 className="text-sm sm:text-base font-bold text-[#212121] flex items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-bold text-[#212121] flex items-center gap-2 flex-wrap">
                       <UserCheck className="w-4 h-4 text-[#388e3c]" />
                       <span>
                         User Verification &amp; Audit: {selectedAuditUser.user.fullName} ({selectedAuditUser.user.userId})
                       </span>
+                      {selectedAuditUser.user.isFrozen && (
+                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                          ❄️ FROZEN
+                        </span>
+                      )}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Sponsor: {selectedAuditUser.user.sponsorName} ({selectedAuditUser.user.sponsorId})
+                      Sponsor: {selectedAuditUser.user.sponsorName} ({selectedAuditUser.user.sponsorId}) · Coins: <strong>🪙 {(selectedAuditUser.user.coins || 0).toLocaleString()}</strong> · Origin: <strong>{selectedAuditUser.user.registeredFromHost || 'Direct'}</strong>
                     </p>
                   </div>
-                  <button
-                    onClick={() => setSelectedAuditUser(null)}
-                    className="p-1.5 rounded-sm bg-[#f1f3f6] text-slate-600 hover:text-[#212121] cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                {/* Form Data Originally Submitted */}
-                <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-2 text-xs">
-                  <h4 className="font-bold text-[#2874f0] uppercase text-[10px] tracking-wider">
-                    1. Form Data Originally Submitted by User
-                  </h4>
-                  <div className="grid grid-cols-2 gap-2 text-[#212121]">
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Full Name:</span>
-                      <strong>{selectedAuditUser.user.fullName}</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Mobile / WhatsApp:</span>
-                      <strong>{selectedAuditUser.user.phone}</strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Email:</span>
-                      <span>{selectedAuditUser.user.email}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Full Address:</span>
-                      <span>{selectedAuditUser.user.fullAddress || 'N/A'}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Payment UPI Address:</span>
-                      <span className="font-mono text-[#388e3c] font-semibold">{selectedAuditUser.user.paymentAddress}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">Payment UTR / Ref Number:</span>
-                      <span className="font-mono text-[#fb641b] font-bold select-all text-sm">
-                        {selectedAuditUser.user.paymentUtr}
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenUserAudit(selectedAuditUser.user.userId, true)}
+                      className="p-1.5 rounded-sm bg-[#f1f3f6] text-slate-600 hover:text-[#2874f0] cursor-pointer"
+                      title="Cloud + Server डेटा रीफ्रेश करें"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${auditLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      onClick={() => setSelectedAuditUser(null)}
+                      className="p-1.5 rounded-sm bg-[#f1f3f6] text-slate-600 hover:text-[#212121] cursor-pointer"
+                    >
+                      ✕
+                    </button>
                   </div>
-
-                  {selectedAuditUser.user.paymentScreenshot && (
-                    <div className="pt-2">
-                      <span className="text-slate-500 block text-[10px] mb-1">Attached Screenshot Proof:</span>
-                      <img
-                        src={selectedAuditUser.user.paymentScreenshot}
-                        alt="Proof"
-                        className="max-h-52 rounded-md border border-slate-300 object-contain bg-white"
-                      />
-                    </div>
-                  )}
                 </div>
 
-                {/* 2. User Profile Modification History (Audit Trail) */}
-                <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <h4 className="font-bold text-[#2874f0] uppercase text-[10px] tracking-wider flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5" />
-                      <span>2. User Profile Modification History ({selectedAuditUser.user.editHistory?.length || 0} Changes)</span>
-                    </h4>
+                {/* Audit Navigation Tabs (Server + GitHub Pages Cloud Merged) */}
+                <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2.5 text-[11px] font-bold">
+                  {([
+                    ['overview', '📋 Form & Referrals'],
+                    ['coins', `🪙 Coin History (${(selectedAuditUser.coinTransactions || []).length})`],
+                    ['gifts', `🎁 Gifts (${(selectedAuditUser.giftHistory || []).length})`],
+                    ['gaming', `🎮 Gaming (${(selectedAuditUser.gamePlayHistory || []).length})`],
+                    ['rooms', `🎙️ Joined Rooms (${(selectedAuditUser.joinedRooms || []).length})`],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setAuditSubTab(key)}
+                      className={`px-3 py-1.5 rounded-sm border cursor-pointer transition ${
+                        auditSubTab === key
+                          ? 'bg-[#2874f0] border-[#2874f0] text-white'
+                          : 'bg-[#f9fafb] border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {auditSubTab === 'overview' && (
+                  <>
+                    {/* Form Data Originally Submitted */}
+                    <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-2 text-xs">
+                      <h4 className="font-bold text-[#2874f0] uppercase text-[10px] tracking-wider">
+                        1. Form Data Originally Submitted by User
+                      </h4>
+                      <div className="grid grid-cols-2 gap-2 text-[#212121]">
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Full Name:</span>
+                          <strong>{selectedAuditUser.user.fullName}</strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Mobile / WhatsApp:</span>
+                          <strong>{selectedAuditUser.user.phone}</strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Email:</span>
+                          <span>{selectedAuditUser.user.email}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Full Address:</span>
+                          <span>{selectedAuditUser.user.fullAddress || 'N/A'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Payment UPI Address:</span>
+                          <span className="font-mono text-[#388e3c] font-semibold">{selectedAuditUser.user.paymentAddress}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Payment UTR / Ref Number:</span>
+                          <span className="font-mono text-[#fb641b] font-bold select-all text-sm">
+                            {selectedAuditUser.user.paymentUtr}
+                          </span>
+                        </div>
+                      </div>
+
+                      {selectedAuditUser.user.paymentScreenshot && (
+                        <div className="pt-2">
+                          <span className="text-slate-500 block text-[10px] mb-1">Attached Screenshot Proof:</span>
+                          <img
+                            src={selectedAuditUser.user.paymentScreenshot}
+                            alt="Proof"
+                            className="max-h-52 rounded-md border border-slate-300 object-contain bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 2. User Profile Modification History (Audit Trail) */}
+                    <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-bold text-[#2874f0] uppercase text-[10px] tracking-wider flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5" />
+                          <span>2. User Profile Modification History ({selectedAuditUser.user.editHistory?.length || 0} Changes)</span>
+                        </h4>
+                      </div>
+
+                      {(!selectedAuditUser.user.editHistory || selectedAuditUser.user.editHistory.length === 0) ? (
+                        <p className="text-slate-500 text-[11px]">
+                          यूजर ने अभी तक प्रोफाइल में कोई बदलाव नहीं किया है (मूल रजिस्ट्रेशन डेटा सक्रिय है)।
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b border-slate-200 text-slate-600 text-[9px] uppercase">
+                                <th className="py-1.5 px-2">Timestamp</th>
+                                <th className="py-1.5 px-2">Field</th>
+                                <th className="py-1.5 px-2">Old Value</th>
+                                <th className="py-1.5 px-2">New Value</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 font-mono">
+                              {selectedAuditUser.user.editHistory.map((h: any, idx: number) => (
+                                <tr key={idx} className="hover:bg-white">
+                                  <td className="py-1 px-2 text-slate-500 text-[10px]">
+                                    {new Date(h.date).toLocaleString('hi-IN')}
+                                  </td>
+                                  <td className="py-1 px-2 text-[#212121] font-sans font-bold uppercase text-[10px]">
+                                    {h.field}
+                                  </td>
+                                  <td className="py-1 px-2 text-rose-700 text-[10px]">
+                                    {h.oldValue || '—'}
+                                  </td>
+                                  <td className="py-1 px-2 text-[#388e3c] font-bold text-[10px]">
+                                    {h.newValue || '—'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Downlines of this User */}
+                    <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-2 text-xs">
+                      <h4 className="font-bold text-[#388e3c] uppercase text-[10px] tracking-wider">
+                        3. Downline Referrals Created by this User ({selectedAuditUser.downline.length} Members)
+                      </h4>
+                      {selectedAuditUser.downline.length === 0 ? (
+                        <p className="text-slate-500 text-[11px]">No downline members joined under this user yet.</p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b border-slate-200 text-slate-600 text-[9px]">
+                                <th>Member Name</th>
+                                <th>Roll No</th>
+                                <th>Plan</th>
+                                <th>Commission</th>
+                                <th>Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                              {selectedAuditUser.downline.map((dl: any) => (
+                                <tr key={dl.id}>
+                                  <td className="py-1 font-semibold text-[#212121]">{dl.downlineName}</td>
+                                  <td className="py-1 font-mono text-[#2874f0] font-semibold">{dl.downlineUserId}</td>
+                                  <td className="py-1 text-slate-600">₹{dl.joiningFee}</td>
+                                  <td className="py-1 font-bold text-[#388e3c]">+₹{dl.commissionAmount}</td>
+                                  <td className="py-1 text-slate-500">{dl.status}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {auditSubTab === 'coins' && (
+                  <div className="space-y-3 text-xs">
+                    {/* Quick Credit / Debit Coins directly inside Audit */}
+                    <form
+                      onSubmit={handleAuditQuickCoinSubmit}
+                      className="bg-amber-50 border border-amber-200 rounded-md p-3 space-y-2.5"
+                    >
+                      <div className="font-black text-amber-950 flex items-center justify-between">
+                        <span>🪙 Instant Coin Grant / Deduct (History में तुरंत सेव होगा)</span>
+                        <span className="font-mono">Bal: {(selectedAuditUser.user.coins || 0).toLocaleString()}</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                        <select
+                          value={auditQuickCoinMode}
+                          onChange={e => setAuditQuickCoinMode(e.target.value as 'credit' | 'debit')}
+                          className="bg-white border border-amber-300 rounded-sm px-2 py-1.5 font-bold"
+                        >
+                          <option value="credit">➕ Credit (+)</option>
+                          <option value="debit">➖ Debit (-)</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          value={auditQuickCoinAmt}
+                          onChange={e => setAuditQuickCoinAmt(e.target.value)}
+                          placeholder="Amount"
+                          className="bg-white border border-amber-300 rounded-sm px-2.5 py-1.5 font-mono font-bold"
+                        />
+                        <input
+                          type="text"
+                          value={auditQuickCoinReason}
+                          onChange={e => setAuditQuickCoinReason(e.target.value)}
+                          placeholder="Reason / Note"
+                          className="bg-white border border-amber-300 rounded-sm px-2.5 py-1.5 sm:col-span-2"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={auditQuickCoinBusy}
+                        className="px-4 py-1.5 rounded-sm bg-[#388e3c] hover:bg-[#2e7d32] text-white font-black cursor-pointer disabled:opacity-50"
+                      >
+                        {auditQuickCoinBusy ? 'Updating...' : 'Apply Coin Update'}
+                      </button>
+                    </form>
+
+                    {(selectedAuditUser.coinTransactions || []).length === 0 ? (
+                      <p className="text-slate-500 bg-[#f9fafb] p-4 rounded border border-slate-200 text-center">
+                        इस यूज़र का कोई कॉइन ट्रांज़ैक्शन अभी तक दर्ज नहीं है।
+                      </p>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-md">
+                        {(selectedAuditUser.coinTransactions || []).map((tx: any) => (
+                          <div key={tx.id} className="p-2.5 flex items-center justify-between gap-2 bg-white hover:bg-slate-50">
+                            <div className="min-w-0">
+                              <div className="font-bold text-[#212121] flex items-center gap-1.5 flex-wrap">
+                                <span>{tx.description}</span>
+                                {tx.category === 'admin_adjustment' && (
+                                  <span className="px-1.5 py-0.2 rounded bg-amber-200 text-amber-950 text-[9px] font-black">
+                                    ADMIN
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {new Date(tx.timestamp || tx.createdAt).toLocaleString('hi-IN')} · Bal: {tx.balanceBefore} → {tx.balanceAfter}
+                              </div>
+                            </div>
+                            <span className={`font-mono font-black shrink-0 ${tx.type === 'credit' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                              {tx.type === 'credit' ? '+' : '-'}{tx.amount} 🪙
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                )}
 
-                  {(!selectedAuditUser.user.editHistory || selectedAuditUser.user.editHistory.length === 0) ? (
-                    <p className="text-slate-500 text-[11px]">
-                      यूजर ने अभी तक प्रोफाइल में कोई बदलाव नहीं किया है (मूल रजिस्ट्रेशन डेटा सक्रिय है)।
-                    </p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-[11px]">
-                        <thead>
-                          <tr className="border-b border-slate-200 text-slate-600 text-[9px] uppercase">
-                            <th className="py-1.5 px-2">Timestamp</th>
-                            <th className="py-1.5 px-2">Field</th>
-                            <th className="py-1.5 px-2">Old Value</th>
-                            <th className="py-1.5 px-2">New Value</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 font-mono">
-                          {selectedAuditUser.user.editHistory.map((h: any, idx: number) => (
-                            <tr key={idx} className="hover:bg-white">
-                              <td className="py-1 px-2 text-slate-500 text-[10px]">
-                                {new Date(h.date).toLocaleString('hi-IN')}
-                              </td>
-                              <td className="py-1 px-2 text-[#212121] font-sans font-bold uppercase text-[10px]">
-                                {h.field}
-                              </td>
-                              <td className="py-1 px-2 text-rose-700 text-[10px]">
-                                {h.oldValue || '—'}
-                              </td>
-                              <td className="py-1 px-2 text-[#388e3c] font-bold text-[10px]">
-                                {h.newValue || '—'}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
+                {auditSubTab === 'gifts' && (
+                  <div className="space-y-2 text-xs">
+                    {(selectedAuditUser.giftHistory || []).length === 0 ? (
+                      <p className="text-slate-500 bg-[#f9fafb] p-4 rounded border border-slate-200 text-center">
+                        इस यूज़र की कोई गिफ्ट हिस्ट्री नहीं मिली।
+                      </p>
+                    ) : (
+                      <div className="max-h-80 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-md">
+                        {(selectedAuditUser.giftHistory || []).map((g: any) => {
+                          const sender = g.senderId || g.senderUserId || '';
+                          const recipient = g.recipientId || g.recipientUserId || '';
+                          const isSent = String(sender).toLowerCase() === String(selectedAuditUser.user.userId || '').toLowerCase();
+                          const totalCoins = Number(g.coinsSpent ?? g.coinCost ?? 0);
+                          const totalCharms = Number(g.charmsEarned ?? g.charmValue ?? 0);
+                          return (
+                            <div key={g.id} className="p-2.5 flex items-center justify-between gap-2 bg-white">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-xl">{g.giftIcon || '🎁'}</span>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-[#212121] flex items-center gap-1.5">
+                                    <span>{g.giftName} x{g.quantity}</span>
+                                    <span className={`px-1.5 py-0.2 rounded text-[9px] font-black ${isSent ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                                      {isSent ? 'SENT' : 'RECEIVED'}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {isSent ? `To: ${g.recipientName} (${recipient})` : `From: ${g.senderName} (${sender})`} · {new Date(g.createdAt).toLocaleString('hi-IN')}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className={`font-mono font-black shrink-0 ${isSent ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                {isSent ? `-${g.coinsSpent ?? totalCoins} 🪙` : `+${g.charmsEarned ?? totalCharms} ✨`}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                {/* Downlines of this User */}
-                <div className="bg-[#f9fafb] p-4 rounded-md border border-slate-200 space-y-2 text-xs">
-                  <h4 className="font-bold text-[#388e3c] uppercase text-[10px] tracking-wider">
-                    3. Downline Referrals Created by this User ({selectedAuditUser.downline.length} Members)
-                  </h4>
-                  {selectedAuditUser.downline.length === 0 ? (
-                    <p className="text-slate-500 text-[11px]">No downline members joined under this user yet.</p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-[11px]">
-                        <thead>
-                          <tr className="border-b border-slate-200 text-slate-600 text-[9px]">
-                            <th>Member Name</th>
-                            <th>Roll No</th>
-                            <th>Plan</th>
-                            <th>Commission</th>
-                            <th>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200">
-                          {selectedAuditUser.downline.map((dl: any) => (
-                            <tr key={dl.id}>
-                              <td className="py-1 font-semibold text-[#212121]">{dl.downlineName}</td>
-                              <td className="py-1 font-mono text-[#2874f0] font-semibold">{dl.downlineUserId}</td>
-                              <td className="py-1 text-slate-600">₹{dl.joiningFee}</td>
-                              <td className="py-1 font-bold text-[#388e3c]">+₹{dl.commissionAmount}</td>
-                              <td className="py-1 text-slate-500">{dl.status}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
+                {auditSubTab === 'gaming' && (
+                  <div className="space-y-3 text-xs">
+                    {selectedAuditUser.gamingSummary && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="p-2.5 rounded bg-slate-50 border border-slate-200 text-center">
+                          <div className="text-[10px] text-slate-500">Played</div>
+                          <div className="font-black text-sm">{selectedAuditUser.gamingSummary.totalPlayed}</div>
+                        </div>
+                        <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-center">
+                          <div className="text-[10px] text-emerald-700">Wins ({selectedAuditUser.gamingSummary.winRate}%)</div>
+                          <div className="font-black text-sm text-emerald-900">{selectedAuditUser.gamingSummary.wins}</div>
+                        </div>
+                        <div className="p-2.5 rounded bg-rose-50 border border-rose-200 text-center">
+                          <div className="text-[10px] text-rose-700">Losses</div>
+                          <div className="font-black text-sm text-rose-900">{selectedAuditUser.gamingSummary.losses}</div>
+                        </div>
+                        <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-center">
+                          <div className="text-[10px] text-amber-800">Best Game</div>
+                          <div className="font-black text-xs truncate">
+                            {selectedAuditUser.gamingSummary.bestGame?.gameName || '—'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {(selectedAuditUser.gamePlayHistory || []).length === 0 ? (
+                      <p className="text-slate-500 bg-[#f9fafb] p-4 rounded border border-slate-200 text-center">
+                        कोई गेम प्ले हिस्ट्री नहीं मिली।
+                      </p>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-md">
+                        {(selectedAuditUser.gamePlayHistory || []).map((m: any) => (
+                          <div key={m.id} className="p-2.5 flex items-center justify-between gap-2 bg-white">
+                            <div className="min-w-0">
+                              <div className="font-bold text-[#212121]">
+                                <span className={`mr-1.5 px-1.5 py-0.2 rounded text-[9px] font-black uppercase ${m.result === 'win' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                  {m.result}
+                                </span>
+                                {m.gameName}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {m.details || m.summary || 'Match'} · {new Date(m.playedAt || m.createdAt).toLocaleString('hi-IN')}
+                              </div>
+                            </div>
+                            <span className={`font-mono font-black shrink-0 ${m.wonCoins > 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                              {m.wonCoins > 0 ? `+${m.wonCoins} 🪙` : m.betCoins > 0 ? `-${m.betCoins} 🪙` : 'FREE'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                {/* Status Update Action Bar */}
+                {auditSubTab === 'rooms' && (
+                  <div className="space-y-2 text-xs">
+                    {(selectedAuditUser.joinedRooms || []).length === 0 ? (
+                      <p className="text-slate-500 bg-[#f9fafb] p-4 rounded border border-slate-200 text-center">
+                        यूज़र ने अभी तक किसी वॉइस रूम में प्रवेश नहीं किया है।
+                      </p>
+                    ) : (
+                      <div className="max-h-80 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-md">
+                        {(selectedAuditUser.joinedRooms || []).map((rm: any) => (
+                          <div key={rm.roomId || rm.id || rm.roomAddress} className="p-2.5 flex items-center justify-between gap-2 bg-white">
+                            <div className="min-w-0">
+                              <div className="font-bold text-[#212121]">
+                                {rm.title || rm.roomName || `Room #${rm.roomAddress || rm.roomId}`} <span className="font-mono text-[#2874f0]">#{rm.roomAddress || rm.roomId}</span>
+                                {rm.isVipRoom && <span className="ml-1.5 text-[10px] text-amber-700">👑 VIP</span>}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {rm.hostName ? `Host: ${rm.hostName} · ` : ''}Visits: x{rm.visitCount || 1} · Last: {new Date(rm.lastVisitedAt || rm.lastJoinedAt).toLocaleString('hi-IN')}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Status Update & Freeze Action Bar */}
                 <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-2 border-t border-slate-200">
                   <div className="text-xs">
                     <span className="text-slate-500">Current Status: </span>
@@ -3022,9 +3372,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     }`}>
                       {selectedAuditUser.user.status}
                     </strong>
+                    {selectedAuditUser.user.isFrozen && (
+                      <span className="ml-2 text-rose-700 font-bold">(❄️ Frozen: {selectedAuditUser.user.frozenReason})</span>
+                    )}
                   </div>
 
-                  <div className="flex space-x-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFreezeUser(selectedAuditUser.user)}
+                      className={`px-3.5 py-2 rounded-sm text-xs font-bold border cursor-pointer ${
+                        selectedAuditUser.user.isFrozen
+                          ? 'bg-sky-50 text-sky-800 border-sky-300 hover:bg-sky-100'
+                          : 'bg-slate-800 text-white border-slate-800 hover:bg-slate-900'
+                      }`}
+                    >
+                      {selectedAuditUser.user.isFrozen ? '☀️ Unfreeze Account' : '❄️ Freeze Account'}
+                    </button>
                     <button
                       onClick={() => handleToggleUserStatus(selectedAuditUser.user.userId, 'rejected')}
                       className="px-3.5 py-2 rounded-sm text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 cursor-pointer"
@@ -6364,6 +6728,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   onChange={e => setTotalControlUser(p => p && ({ ...p, coins: e.target.value }))}
                   className="w-full bg-orange-50 border border-orange-300 rounded-sm px-2.5 py-1.5 font-mono font-bold"
                 />
+                <span className="text-[10px] text-slate-500 block mt-0.5">
+                  बदलाव यूज़र की Coin History में अपने-आप दर्ज होगा।
+                </span>
               </div>
               <div>
                 <label className="block font-bold mb-1">Charms (✨)</label>
@@ -6408,6 +6775,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   className="w-full bg-[#f9fafb] border border-slate-300 rounded-sm px-2.5 py-1.5"
                 />
               </div>
+            </div>
+
+            {/* Account Freeze Control */}
+            <div className={`rounded-sm border p-3 space-y-2 ${totalControlUser.isFrozen ? 'bg-rose-50 border-rose-300' : 'bg-slate-50 border-slate-200'}`}>
+              <label className="flex items-center gap-2 font-black text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={totalControlUser.isFrozen}
+                  onChange={e => setTotalControlUser(p => p && ({ ...p, isFrozen: e.target.checked }))}
+                  className="w-4 h-4 accent-rose-600"
+                />
+                <span>❄️ Account Freeze (गेमिंग, गिफ्ट व निकासी अस्थायी रोकें)</span>
+              </label>
+              {totalControlUser.isFrozen && (
+                <input
+                  type="text"
+                  value={totalControlUser.frozenReason}
+                  onChange={e => setTotalControlUser(p => p && ({ ...p, frozenReason: e.target.value }))}
+                  placeholder="फ्रोज़न करने का कारण लिखें (यूज़र को लॉगिन व प्रोफाइल पर दिखेगा)"
+                  className="w-full bg-white border border-rose-300 rounded-sm px-2.5 py-1.5 text-xs"
+                />
+              )}
             </div>
 
             {/* Original UTR & Screenshot Verification Preview */}

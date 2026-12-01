@@ -30,6 +30,9 @@ import type {
   DirectMessageRecord,
   AdminSession,
   UserSession,
+  JoinedRoomRecord,
+  PerGameStatSummary,
+  UserGamingSummary,
 } from '../types/index.ts';
 import {
   VIP_TIERS,
@@ -63,6 +66,10 @@ import {
   FAMILY_EMBLEMS,
   getVoiceRoomTierSpec,
 } from '../config/espSocialCatalog.ts';
+import {
+  ALL_GIFTS_CATALOG,
+  resolveCanonicalGiftId,
+} from '../config/giftCatalog.ts';
 
 const STORAGE_KEY = 'esp_static_db_v2';
 const todayStr = (): string => getIstDateString();
@@ -858,15 +865,203 @@ function pushStaticCoinTx(
     balanceAfter: number;
     description: string;
   }
-) {
+): CoinTransactionRecord {
   if (!Array.isArray(db.coinTransactions)) db.coinTransactions = [];
-  db.coinTransactions.unshift({
+  const nowIso = new Date().toISOString();
+  const txRecord: CoinTransactionRecord = {
     id: `CTX-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     userId: user.userId,
     userName: user.fullName,
     ...params,
-    timestamp: new Date().toISOString(),
-  });
+    timestamp: nowIso,
+  };
+  db.coinTransactions.unshift(txRecord);
+  (user as any).updatedAt = nowIso;
+  return txRecord;
+}
+
+function buildStaticGiftLedger(db: StaticDb, user?: UserProfile, fallbackId?: string) {
+  const idSet = new Set<string>(
+    [user?.userId, user?.id, user?.gamingId, fallbackId]
+      .map(v => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const fullName = String(user?.fullName || '').trim().toLowerCase();
+  const isSender = (g: GiftHistoryRecord) => {
+    const sid = String(g.senderId || '').trim().toLowerCase();
+    return Boolean(sid && idSet.has(sid));
+  };
+  const isRecipient = (g: GiftHistoryRecord) => {
+    const rid = String(g.recipientId || '').trim().toLowerCase();
+    if (rid && idSet.has(rid)) return true;
+    if (!fullName) return false;
+    if (!rid || rid === 'stage' || rid === 'entire room' || rid === fullName) {
+      return String(g.recipientName || '').trim().toLowerCase() === fullName;
+    }
+    return false;
+  };
+  const matching = (db.giftHistory || [])
+    .filter(g => g && g.id && (isSender(g) || isRecipient(g)))
+    .map(g => {
+      const qty = Math.max(1, Math.round(Number(g.quantity) || 1));
+      const coinCost = Math.max(0, Math.round(Number(g.coinsSpent ?? g.coinCost) || 0));
+      const charmValue = Math.max(0, Math.round(Number(g.charmsEarned ?? g.charmValue) || 0));
+      return {
+        ...g,
+        quantity: qty,
+        coinCost,
+        charmValue,
+        unitCoinCost: g.unitCoinCost ?? Math.max(1, Math.round(coinCost / qty)),
+        cashbackCoins: Math.max(0, Math.round(Number(g.cashbackCoins) || 0)),
+        coinsSpent: coinCost,
+        charmsEarned: charmValue,
+        ledgerVerified: g.ledgerVerified ?? true,
+      };
+    })
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+
+  const sentFull = matching.filter(isSender);
+  const recvFull = matching.filter(isRecipient);
+  const sent = sentFull.slice(0, 250);
+  const received = recvFull.slice(0, 250);
+  const merged = new Map<string, GiftHistoryRecord>();
+  for (const item of [...sent, ...received]) merged.set(item.id, item);
+  const all = Array.from(merged.values()).sort(
+    (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+  );
+  return {
+    sent,
+    received,
+    all,
+    totalSentCoins: sentFull.reduce((s, x) => s + (x.coinCost || 0), 0),
+    totalReceivedCharms: recvFull.reduce((s, x) => s + (x.charmValue || 0), 0),
+    totalSentCount: sentFull.length,
+    totalReceivedCount: recvFull.length,
+    totalCashbackCoins: sentFull.reduce((s, x) => s + (x.cashbackCoins || 0), 0),
+    ledgerSource: 'offline_fallback_ledger',
+    resolvedUserId: user?.userId || fallbackId || '',
+    ledgerUpdatedAt: new Date().toISOString(),
+  };
+}
+
+function recordStaticJoinedRoom(user: UserProfile, room: any): JoinedRoomRecord {
+  const nowIso = new Date().toISOString();
+  if (!Array.isArray(user.joinedRooms)) user.joinedRooms = [];
+  const rId = String(room.id || room.roomAddress || '');
+  const rAddr = String(room.roomAddress || room.id || '');
+  const idx = user.joinedRooms.findIndex(
+    jr =>
+      (rId && jr.roomId.toLowerCase() === rId.toLowerCase()) ||
+      (rAddr && jr.roomAddress.toLowerCase() === rAddr.toLowerCase())
+  );
+  let record: JoinedRoomRecord;
+  if (idx >= 0) {
+    const prev = user.joinedRooms[idx];
+    record = {
+      ...prev,
+      title: String(room.title || prev.title || `Room #${rAddr}`),
+      topic: String(room.topic || prev.topic || ''),
+      category: String(room.category || prev.category || 'gaming'),
+      hostUserId: String(room.hostUserId || prev.hostUserId || ''),
+      hostName: String(room.hostName || prev.hostName || 'ESP Host'),
+      hostAvatar: room.hostAvatar || prev.hostAvatar,
+      isVipRoom: Boolean(room.isVipRoom ?? prev.isVipRoom),
+      lastVisitedAt: nowIso,
+      visitCount: Math.max(1, (prev.visitCount || 1) + 1),
+    };
+    user.joinedRooms.splice(idx, 1);
+  } else {
+    record = {
+      roomId: rId,
+      roomAddress: rAddr,
+      title: String(room.title || `Room #${rAddr}`),
+      topic: String(room.topic || ''),
+      category: String(room.category || 'gaming'),
+      hostUserId: String(room.hostUserId || ''),
+      hostName: String(room.hostName || 'ESP Host'),
+      hostAvatar: room.hostAvatar,
+      isVipRoom: Boolean(room.isVipRoom),
+      joinedAt: nowIso,
+      lastVisitedAt: nowIso,
+      visitCount: 1,
+    };
+  }
+  user.joinedRooms.unshift(record);
+  if (user.joinedRooms.length > 40) user.joinedRooms = user.joinedRooms.slice(0, 40);
+  (user as any).updatedAt = nowIso;
+  return record;
+}
+
+function buildStaticGamingSummary(user: UserProfile, playHistory: GamePlayRecord[]): UserGamingSummary {
+  const byGame = new Map<string, PerGameStatSummary>();
+  let wins = 0;
+  let losses = 0;
+  let draws = 0;
+  let totalCoinsBet = 0;
+  let totalCoinsWonFromLogs = 0;
+
+  for (const g of playHistory) {
+    const rawName = String(g.gameName || g.gameId || 'ESP Game').trim();
+    const key = rawName.toLowerCase();
+    const cur = byGame.get(key) || {
+      gameId: String(g.gameId || key),
+      gameName: rawName,
+      played: 0,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      winRate: 0,
+      totalBet: 0,
+      totalWon: 0,
+      netCoins: 0,
+      lastPlayedAt: g.playedAt,
+    };
+    cur.played += 1;
+    if (g.result === 'win') {
+      cur.wins += 1;
+      wins += 1;
+    } else if (g.result === 'loss') {
+      cur.losses += 1;
+      losses += 1;
+    } else {
+      cur.draws += 1;
+      draws += 1;
+    }
+    const bet = Math.max(0, Number(g.betCoins) || 0);
+    const won = Math.max(0, Number(g.wonCoins) || 0);
+    cur.totalBet += bet;
+    cur.totalWon += won;
+    cur.netCoins += Number(g.netChange ?? (won - bet)) || 0;
+    if (g.playedAt && (!cur.lastPlayedAt || Date.parse(g.playedAt) > Date.parse(cur.lastPlayedAt))) {
+      cur.lastPlayedAt = g.playedAt;
+    }
+    totalCoinsBet += bet;
+    totalCoinsWonFromLogs += won;
+    byGame.set(key, cur);
+  }
+
+  const perGameStats = Array.from(byGame.values())
+    .map(stat => ({ ...stat, winRate: stat.played > 0 ? Math.round((stat.wins / stat.played) * 100) : 0 }))
+    .sort((a, b) => (b.wins * 100 + b.netCoins + b.played * 5) - (a.wins * 100 + a.netCoins + a.played * 5));
+
+  const totalPlayed = Math.max(Number(user.totalGamesPlayed || 0), playHistory.length);
+  const totalWins = Math.max(Number(user.totalGamesWon || 0), wins);
+  const totalLosses = Math.max(Number(user.totalGamesLost || 0), losses);
+  const winRate = totalPlayed > 0 ? Math.round((totalWins / totalPlayed) * 100) : 0;
+  const totalCoinsWon = Math.max(Number(user.totalCoinsWon || 0), totalCoinsWonFromLogs);
+
+  return {
+    totalPlayed,
+    wins: totalWins,
+    losses: totalLosses,
+    draws,
+    winRate,
+    totalCoinsWon,
+    totalCoinsBet,
+    netCoins: totalCoinsWon - totalCoinsBet,
+    bestGame: perGameStats[0] || null,
+    perGameStats,
+  };
 }
 
 function createInitialStaticDb(): StaticDb {
@@ -3168,30 +3363,11 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   if (path === '/api/game/send-gift' && method === 'POST') {
     const user = findUser(db, body.senderId);
     if (!user) return { success: false, message: 'User not found' };
-    const cost = Number(body.coinCost) || 10;
-    const qty = Math.max(1, Math.round(Number(body.quantity) || 1));
-    const streak = Math.max(1, Math.round(Number(body.comboStreak) || 1));
-    if ((user.coins || 0) < cost) return { success: false, code: 'INSUFFICIENT_COINS', requiredCoins: cost, currentCoins: user.coins || 0, message: 'पर्याप्त कॉइन्स नहीं हैं!' };
-    user.coins = (user.coins || 0) - cost;
-    let cashbackCoins = 0;
-    if (qty >= 10 || streak >= 2) {
-      const rate = qty >= 520 || streak >= 6 ? 0.15 : qty >= 99 || streak >= 4 ? 0.12 : qty >= 66 || streak >= 3 ? 0.1 : 0.08;
-      cashbackCoins = cost > 1 ? Math.min(cost - 1, Math.max(1, Math.floor(cost * rate))) : 0;
-      user.coins += cashbackCoins;
+    if (user.isFrozen) {
+      return { success: false, code: 'ACCOUNT_FROZEN', message: `🔒 आपका खाता एडमिन द्वारा फ्रीज़ है (${user.frozenReason || 'Admin Security Hold'})।` };
     }
-    const cashbackMessage = cashbackCoins > 0 ? `🎁 Combo Coin Return! आपको +${cashbackCoins} Coins वापस मिले!` : '';
-    user.totalCoinsSpent = (user.totalCoinsSpent || 0) + cost;
-    const charmsVal = Number(body.charmValue) || 10;
-    user.charms = (user.charms || 0) + Math.round(charmsVal * 0.2);
-    const cleanTargetName = String(body.targetName || '').trim().replace(/^@+/, '').toLowerCase();
-    const recipient = body.targetUserId
-      ? findUser(db, body.targetUserId)
-      : db.users.find(
-          u =>
-            u.userId.toLowerCase() === cleanTargetName ||
-            normalizeStaticUsername(u.username) === cleanTargetName ||
-            (u.fullName || '').trim().toLowerCase() === cleanTargetName
-        );
+    const qty = Math.min(9999, Math.max(1, Math.round(Number(body.quantity) || 1)));
+    const streak = Math.min(999, Math.max(1, Math.round(Number(body.comboStreak) || 1)));
     const legacyMap: Record<string, { id: string; name: string; icon: string }> = {
       g1: { id: 'pop_2', name: 'Red Rose', icon: '🌹' },
       g2: { id: 'pop_4', name: 'Choco Delight', icon: '🍫' },
@@ -3203,9 +3379,38 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
     const rawKey = String(body.giftId || body.giftName || 'pop_2').trim();
     const mapped = legacyMap[rawKey];
-    const gKey = mapped ? mapped.id : rawKey;
-    const gName = mapped ? mapped.name : String(body.giftName || 'Gift').replace(/^\d+x\s+/i, '');
-    const gIcon = mapped ? mapped.icon : String(body.giftIcon || '🎁');
+    const canonicalId = mapped ? mapped.id : resolveCanonicalGiftId(rawKey, String(body.giftName || ''));
+    const catalogItem = ALL_GIFTS_CATALOG.find(item => item.id === canonicalId);
+    const gKey = catalogItem ? catalogItem.id : (mapped ? mapped.id : rawKey);
+    const gName = catalogItem ? catalogItem.name : mapped ? mapped.name : String(body.giftName || 'Gift').replace(/^\d+x\s+/i, '');
+    const gIcon = catalogItem ? catalogItem.icon : mapped ? mapped.icon : String(body.giftIcon || '🎁');
+    const unitCoinCost = catalogItem ? catalogItem.coinCost : Math.max(1, Math.round((Number(body.coinCost) || 10) / qty));
+    const cost = unitCoinCost * qty;
+    const balanceBefore = user.coins || 0;
+    if (balanceBefore < cost) return { success: false, code: 'INSUFFICIENT_COINS', requiredCoins: cost, currentCoins: balanceBefore, message: 'पर्याप्त कॉइन्स नहीं हैं!' };
+    user.coins = balanceBefore - cost;
+    let cashbackCoins = 0;
+    if (qty >= 10 || streak >= 2) {
+      const rate = qty >= 520 || streak >= 6 ? 0.15 : qty >= 99 || streak >= 4 ? 0.12 : qty >= 66 || streak >= 3 ? 0.1 : 0.08;
+      cashbackCoins = cost > 1 ? Math.min(cost - 1, Math.max(1, Math.floor(cost * rate))) : 0;
+      user.coins += cashbackCoins;
+    }
+    const cashbackMessage = cashbackCoins > 0 ? `🎁 Combo Coin Return! आपको +${cashbackCoins} Coins वापस मिले!` : '';
+    user.totalCoinsSpent = (user.totalCoinsSpent || 0) + cost;
+    const baseCharms = catalogItem ? catalogItem.charmValue * qty : Math.max(1, Math.round(Number(body.charmValue) || cost));
+    const charmsVal = Math.min(baseCharms * 2, Math.max(baseCharms, Math.round(Number(body.charmValue) || baseCharms)));
+    user.charms = (user.charms || 0) + Math.round(charmsVal * 0.2);
+    const cleanTargetName = String(body.targetName || '').trim().replace(/^@+/, '').toLowerCase();
+    const recipient = body.targetUserId
+      ? findUser(db, body.targetUserId)
+      : cleanTargetName && !cleanTargetName.includes('entire room') && !cleanTargetName.includes('stage')
+        ? db.users.find(
+            u =>
+              u.userId.toLowerCase() === cleanTargetName ||
+              normalizeStaticUsername(u.username) === cleanTargetName ||
+              (u.fullName || '').trim().toLowerCase() === cleanTargetName
+          )
+        : undefined;
     const nowIso = new Date().toISOString();
     if (recipient) {
       if (recipient.userId !== user.userId) {
@@ -3218,19 +3423,20 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
         name: gName,
         icon: gIcon,
         count: (prev?.count || 0) + qty,
-        coinCost: Math.round(cost / qty),
-        charmValue: Math.round(charmsVal / qty),
+        coinCost: unitCoinCost,
+        charmValue: catalogItem ? catalogItem.charmValue : Math.round(charmsVal / qty),
         lastReceivedAt: nowIso,
         lastSenderName: user.fullName,
       };
     }
     if (!Array.isArray(db.giftHistory)) db.giftHistory = [];
+    const giftCtx: GiftHistoryRecord['context'] = body.context === 'family_chat' || body.familyId ? 'family_chat' : body.context === 'profile' ? 'profile' : 'voice_room';
     const giftRecord: GiftHistoryRecord = {
-      id: `GH-${Date.now()}`,
+      id: `GH-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       senderId: user.userId,
       senderName: user.fullName,
       senderAvatar: user.avatar,
-      recipientId: recipient?.userId || String(body.targetUserId || body.targetName || 'STAGE'),
+      recipientId: recipient?.userId || String(body.targetUserId || '').trim() || 'STAGE',
       recipientName: recipient?.fullName || String(body.targetName || 'Voice Stage'),
       recipientAvatar: recipient?.avatar,
       giftId: gKey,
@@ -3239,12 +3445,38 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       quantity: qty,
       coinCost: cost,
       charmValue: charmsVal,
-      context: body.context === 'family_chat' || body.familyId ? 'family_chat' : 'voice_room',
+      unitCoinCost,
+      cashbackCoins,
+      coinsSpent: cost,
+      charmsEarned: charmsVal,
+      ledgerVerified: true,
+      context: giftCtx,
       roomId: body.roomId,
       familyId: body.familyId,
       createdAt: nowIso,
     };
     db.giftHistory.unshift(giftRecord);
+    const debitTx = pushStaticCoinTx(db, user, {
+      type: 'debit',
+      category: 'gift_sent',
+      categoryLabel: giftCtx === 'family_chat' ? 'फैमिली गिफ्ट भेंट' : giftCtx === 'profile' ? 'प्रोफाइल गिफ्ट भेंट' : 'रूम गिफ्ट भेंट',
+      amount: cost,
+      balanceBefore,
+      balanceAfter: balanceBefore - cost,
+      description: `${recipient?.fullName || body.targetName || 'रूम स्टेज'} को ${qty}x ${gName} भेंट किया (-${cost} कॉइन्स)`,
+    });
+    let cashbackTx: CoinTransactionRecord | undefined;
+    if (cashbackCoins > 0) {
+      cashbackTx = pushStaticCoinTx(db, user, {
+        type: 'credit',
+        category: 'daily_task',
+        categoryLabel: 'गिफ्ट कॉम्बो कॉइन रिटर्न',
+        amount: cashbackCoins,
+        balanceBefore: balanceBefore - cost,
+        balanceAfter: user.coins,
+        description: `🎁 ${qty}x ${gName} (Combo x${Math.max(qty, streak)}) पर +${cashbackCoins} Coins Return`,
+      });
+    }
     if (body.familyId && Array.isArray(db.families)) {
       const fam = db.families.find(f => f.id === body.familyId);
       if (fam) {
@@ -3269,7 +3501,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     }
     trackStaticTask(user, 'gift_sent', 1);
     saveDb(db);
-    return { success: true, coins: user.coins, charms: user.charms, cashbackCoins, cashbackMessage, giftRecord, user };
+    return { success: true, coins: user.coins, charms: user.charms, cashbackCoins, cashbackMessage, giftRecord, debitTx, cashbackTx, user };
   }
   if (path === '/api/media/playlist' && method === 'GET') {
     return { success: true, tracks: db.customPlaylistTracks || [] };
@@ -3302,17 +3534,12 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, tracks: db.customPlaylistTracks };
   }
   if (path.startsWith('/api/game/gift-history/')) {
-    const uid = decodeURIComponent(path.split('/').pop() || '').toLowerCase();
-    const list = db.giftHistory || [];
-    const sent = list.filter(g => g.senderId.toLowerCase() === uid);
-    const received = list.filter(g => (g.recipientId || '').toLowerCase() === uid);
+    const rawSegment = path.split('/').pop() || '';
+    const uid = decodeURIComponent(rawSegment.split('?')[0] || '');
+    const u = findUser(db, uid);
     return {
       success: true,
-      sent,
-      received,
-      all: list.filter(g => g.senderId.toLowerCase() === uid || (g.recipientId || '').toLowerCase() === uid),
-      totalSentCoins: sent.reduce((s, x) => s + x.coinCost, 0),
-      totalReceivedCharms: received.reduce((s, x) => s + x.charmValue, 0),
+      ...buildStaticGiftLedger(db, u, uid),
     };
   }
   if (path === '/api/game/record-play' && method === 'POST') {
@@ -3340,11 +3567,37 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path.startsWith('/api/game/history/')) {
     const uid = decodeURIComponent(path.split('/').pop() || '');
-    return { success: true, history: db.gamePlayHistory.filter(g => g.userId === uid) };
+    const u = findUser(db, uid);
+    const list = db.gamePlayHistory.filter(g => g.userId.toLowerCase() === (u?.userId || uid).toLowerCase());
+    return { success: true, history: list, gamingSummary: u ? buildStaticGamingSummary(u, list) : null };
   }
   if (path.startsWith('/api/game/coin-history/')) {
     const uid = decodeURIComponent(path.split('/').pop() || '');
-    return { success: true, transactions: db.coinTransactions.filter(t => t.userId === uid) };
+    const u = findUser(db, uid);
+    return {
+      success: true,
+      transactions: db.coinTransactions.filter(t => t.userId.toLowerCase() === (u?.userId || uid).toLowerCase()),
+    };
+  }
+  if (path.match(/^\/api\/user\/[^/]+\/complete-profile-bundle$/)) {
+    const uid = decodeURIComponent(path.split('/')[3] || '');
+    const u = findUser(db, uid);
+    if (!u) return { success: false, message: 'User not found' };
+    const tUid = u.userId.toLowerCase();
+    const coinTransactions = (db.coinTransactions || []).filter(t => t.userId.toLowerCase() === tUid).slice(0, 200);
+    const giftHistory = buildStaticGiftLedger(db, u, uid);
+    const gamePlayHistory = (db.gamePlayHistory || []).filter(g => g.userId.toLowerCase() === tUid).slice(0, 150);
+    const joinedRooms = Array.isArray(u.joinedRooms) ? u.joinedRooms.slice(0, 40) : [];
+    const { password: _pwd, ...safeUser } = u;
+    return {
+      success: true,
+      user: safeUser,
+      coinTransactions,
+      giftHistory,
+      gamePlayHistory,
+      joinedRooms,
+      gamingSummary: buildStaticGamingSummary(u, gamePlayHistory),
+    };
   }
   if (path.startsWith('/api/game/user-recharges/')) {
     const uid = decodeURIComponent(path.split('/').pop() || '');
@@ -3770,8 +4023,9 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
     }
+    const joinedRoomRecord = recordStaticJoinedRoom(user, room);
     saveDb(db);
-    return { ...buildStaticRoomDetail(db, room, user.userId), user };
+    return { ...buildStaticRoomDetail(db, room, user.userId), user, joinedRoomRecord };
   }
   if (path.match(/^\/api\/game\/voice-rooms\/[^/]+\/leave$/) && method === 'POST') {
     const rid = decodeURIComponent(path.split('/')[4]);
@@ -4670,11 +4924,30 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const user = findUser(db, body.userIdentifier);
     if (!user) return { success: false, message: 'User not found' };
-    const amt = Math.max(1, Number(body.amount) || 0);
+    const amt = Math.max(1, Math.round(Number(body.amount) || 0));
+    const actionMode: 'credit' | 'debit' = body.mode === 'debit' ? 'debit' : 'credit';
     const before = user.coins || 0;
-    user.coins = body.mode === 'debit' ? Math.max(0, before - amt) : before + amt;
+    const after = actionMode === 'credit' ? before + amt : Math.max(0, before - amt);
+    user.coins = after;
+    const cleanReason = String(body.reason || (actionMode === 'credit' ? 'Admin Direct Coin Grant' : 'Admin Coin Adjustment')).trim();
+    const createdTx = pushStaticCoinTx(db, user, {
+      type: actionMode,
+      category: 'admin_adjustment',
+      categoryLabel: actionMode === 'credit' ? 'Admin Coin Grant' : 'Admin Coin Debit',
+      amount: amt,
+      balanceBefore: before,
+      balanceAfter: after,
+      description: `${cleanReason} (${actionMode === 'credit' ? '+' : '-'}${amt} कॉइन्स)`,
+    });
     saveDb(db);
-    return { success: true, message: 'Coins updated!', user, balanceBefore: before, balanceAfter: user.coins };
+    return {
+      success: true,
+      message: `✅ ${user.fullName} (${user.userId}) को ${actionMode === 'credit' ? '+' : '-'}${amt} Coins अपडेट!`,
+      user,
+      transaction: createdTx,
+      balanceBefore: before,
+      balanceAfter: after,
+    };
   }
   if (path.match(/^\/api\/game\/voice-rooms\/[^/]+\/upgrade-tier$/) && method === 'POST') {
     const rid = decodeURIComponent(path.split('/')[4]);
@@ -4817,7 +5090,35 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     }
     if (body.password && String(body.password).length >= 3) user.password = String(body.password).trim();
     if (body.balance !== undefined && !isNaN(Number(body.balance))) user.balance = Math.max(0, Number(body.balance));
-    if (body.coins !== undefined) user.coins = Math.max(0, Number(body.coins));
+    let createdCoinTx: CoinTransactionRecord | null = null;
+    if (body.coins !== undefined && !isNaN(Number(body.coins))) {
+      const prevCoins = Number(user.coins || 0);
+      const nextCoins = Math.max(0, Math.round(Number(body.coins)));
+      user.coins = nextCoins;
+      const diff = nextCoins - prevCoins;
+      if (diff !== 0) {
+        createdCoinTx = pushStaticCoinTx(db, user, {
+          type: diff > 0 ? 'credit' : 'debit',
+          category: 'admin_adjustment',
+          categoryLabel: diff > 0 ? 'Admin Balance Credit' : 'Admin Balance Debit',
+          amount: Math.abs(diff),
+          balanceBefore: prevCoins,
+          balanceAfter: nextCoins,
+          description: `Admin Panel प्रोफ़ाइल संपादन से बैलेंस अपडेट (${diff > 0 ? '+' : '-'}${Math.abs(diff)} कॉइन्स)`,
+        });
+      }
+    }
+    if (body.isFrozen !== undefined) {
+      const nextFrozen = Boolean(body.isFrozen);
+      user.isFrozen = nextFrozen;
+      if (nextFrozen) {
+        user.frozenReason = String(body.frozenReason || 'Admin Security Hold').trim();
+        user.frozenAt = new Date().toISOString();
+      } else {
+        user.frozenReason = '';
+        user.frozenAt = '';
+      }
+    }
     if (body.charms !== undefined) user.charms = Math.max(0, Number(body.charms));
     if (body.gameLevel !== undefined) {
       user.gameLevel = Math.max(1, Number(body.gameLevel));
@@ -4839,8 +5140,9 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     }
     if (body.joiningFee !== undefined && !isNaN(Number(body.joiningFee))) user.joiningFee = Math.max(0, Number(body.joiningFee));
     if (body.clanName) user.clanName = String(body.clanName).trim();
+    (user as any).updatedAt = new Date().toISOString();
     saveDb(db);
-    return { success: true, user, message: 'डिटेल्स व कंट्रोल सेटिंग्स अपडेट हो गईं!' };
+    return { success: true, user, coinTransaction: createdCoinTx, message: 'डिटेल्स व कंट्रोल सेटिंग्स अपडेट हो गईं!' };
   }
   if (path.match(/^\/api\/game\/voice-rooms\/[^/]+\/set-effect$/) && method === 'POST') {
     const rid = decodeURIComponent(path.split('/')[4]);

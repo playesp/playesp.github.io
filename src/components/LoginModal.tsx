@@ -435,14 +435,14 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
               <button
                 type="button"
                 onClick={() => switchMode('forget-id')}
-                className="btn-3d-navy min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] sm:text-xs whitespace-nowrap"
+                className="btn-3d-navy min-h-[44px] px-2.5 py-2 rounded-xl text-[11px] sm:text-xs whitespace-nowrap"
               >
                 Forget ID
               </button>
               <button
                 type="button"
                 onClick={() => switchMode('forget-password')}
-                className="btn-3d-navy min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] sm:text-xs whitespace-nowrap"
+                className="btn-3d-navy min-h-[44px] px-2.5 py-2 rounded-xl text-[11px] sm:text-xs whitespace-nowrap"
               >
                 Reset Pass
               </button>
@@ -452,7 +452,7 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
                   onClose?.();
                   onSwitchToRegister(selectedDestination === 'gaming-room' ? 'gamer' : 'business');
                 }}
-                className="fk-btn-blue min-h-[40px] px-2.5 py-2 rounded-xl text-[11px] sm:text-xs whitespace-nowrap"
+                className="fk-btn-blue min-h-[44px] px-2.5 py-2 rounded-xl text-[11px] sm:text-xs whitespace-nowrap"
               >
                 Register
               </button>

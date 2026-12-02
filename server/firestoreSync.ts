@@ -269,6 +269,7 @@ function sanitizeCompactGiftRecord(gift: any) {
     quantity: Math.max(1, nonNegativeNumber(gift.quantity, 1)),
     coinCost: nonNegativeNumber(gift.coinCost, 0),
     charmValue: nonNegativeNumber(gift.charmValue, 0),
+    recipientCoinsReturn: nonNegativeNumber(gift.recipientCoinsReturn, 0),
     senderId,
     senderName: clampString(gift.senderName, 120),
     recipientId: clampString(gift.recipientId, 64),
@@ -384,6 +385,8 @@ function sanitizeReceivedGiftsForVault(rawGifts: any): Record<string, any> | und
       count: nonNegativeNumber(g.count, 1),
       coinCost: nonNegativeNumber(g.coinCost, 0),
       charmValue: nonNegativeNumber(g.charmValue, 0),
+      ...(g.coinsReturned ? { coinsReturned: nonNegativeNumber(g.coinsReturned, 0) } : {}),
+      ...(g.lastSenderName ? { lastSenderName: clampString(g.lastSenderName, 80) } : {}),
       ...(g.lastReceivedAt ? { lastReceivedAt: clampString(g.lastReceivedAt, 64) } : {}),
     };
     count++;
@@ -391,14 +394,131 @@ function sanitizeReceivedGiftsForVault(rawGifts: any): Record<string, any> | und
   return out;
 }
 
-export async function syncSingleUserToFirestoreRest(user: any, dbContext?: any): Promise<boolean> {
+async function fsListDocs(col: string, pageSize = 200): Promise<Record<string, any>[]> {
+  const base = getFirestoreBaseUrl();
+  if (!base) return [];
+  try {
+    const res = await fetch(
+      `${base.docsRoot}/${encodeURIComponent(col)}?pageSize=${Math.min(300, Math.max(10, pageSize))}&key=${encodeURIComponent(base.apiKey)}`
+    );
+    if (!res.ok) return [];
+    const json: any = await res.json();
+    const docs = Array.isArray(json?.documents) ? json.documents : [];
+    return docs.map((d: any) => fromFsDoc(d)).filter(Boolean) as Record<string, any>[];
+  } catch {
+    return [];
+  }
+}
+
+export async function syncRecipientGiftInboxRest(
+  recipientUserOrId: any,
+  dbContext: any
+): Promise<boolean> {
+  const base = getFirestoreBaseUrl();
+  if (!base || !dbContext) return false;
+
+  const userObj =
+    typeof recipientUserOrId === 'string'
+      ? (Array.isArray(dbContext.users)
+          ? dbContext.users.find(
+              (u: any) =>
+                String(u?.userId || '').toLowerCase() === recipientUserOrId.trim().toLowerCase() ||
+                String(u?.id || '').toLowerCase() === recipientUserOrId.trim().toLowerCase() ||
+                String(u?.gamingId || '').toLowerCase() === recipientUserOrId.trim().toLowerCase()
+            )
+          : undefined)
+      : recipientUserOrId;
+
+  const canonicalId = String(userObj?.userId || (typeof recipientUserOrId === 'string' ? recipientUserOrId : '')).trim();
+  if (!canonicalId || canonicalId.toUpperCase() === 'STAGE') return false;
+
+  const recipientKey = sanitizeFirestoreId(canonicalId.toLowerCase());
+  const idSet = new Set<string>(
+    [userObj?.userId, userObj?.id, userObj?.gamingId, canonicalId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const fullNameLower = String(userObj?.fullName || '').trim().toLowerCase();
+
+  const localMatching: any[] = [];
+  const rawList = Array.isArray(dbContext.giftHistory) ? dbContext.giftHistory : [];
+  for (const g of rawList) {
+    if (!g || !g.id) continue;
+    const rid = String(g.recipientId || '').trim().toLowerCase();
+    const rname = String(g.recipientName || '').trim().toLowerCase();
+    const matches =
+      (rid && idSet.has(rid)) ||
+      (fullNameLower && (!rid || rid === 'stage' || rid === 'entire room' || rid === fullNameLower) && rname === fullNameLower);
+    if (!matches) continue;
+    const clean = sanitizeCompactGiftRecord(g);
+    if (clean) localMatching.push(clean);
+  }
+
+  const existing = await fsGetDoc('recipient_gift_inbox', recipientKey).catch(() => null);
+  const existingRecent = Array.isArray(existing?.recentGifts) ? existing.recentGifts : [];
+
+  const mergedMap = new Map<string, any>();
+  for (const item of [...existingRecent, ...localMatching]) {
+    if (!item || !item.id) continue;
+    const clean = sanitizeCompactGiftRecord(item);
+    if (clean) mergedMap.set(String(clean.id), clean);
+  }
+  const mergedRecent = Array.from(mergedMap.values())
+    .sort((a, b) => (Date.parse(String(b.createdAt || '')) || 0) - (Date.parse(String(a.createdAt || '')) || 0))
+    .slice(0, 100);
+
+  const computedCount = Math.max(localMatching.length, mergedRecent.length);
+  const computedItems = mergedRecent.reduce((s, x) => s + Math.max(1, Number(x.quantity) || 1), 0);
+  const computedCharms = Math.max(
+    localMatching.reduce((s, x) => s + (Number(x.charmValue) || 0), 0),
+    mergedRecent.reduce((s, x) => s + (Number(x.charmValue) || 0), 0)
+  );
+  const computedCoinsReturn = Math.max(
+    localMatching.reduce((s, x) => s + (Number(x.recipientCoinsReturn) || 0), 0),
+    mergedRecent.reduce((s, x) => s + (Number(x.recipientCoinsReturn) || 0), 0)
+  );
+
+  const mergedWall = sanitizeReceivedGiftsForVault({
+    ...(existing?.receivedGifts && typeof existing.receivedGifts === 'object' ? existing.receivedGifts : {}),
+    ...(userObj?.receivedGifts && typeof userObj.receivedGifts === 'object' ? userObj.receivedGifts : {}),
+  }) || {};
+
+  const wallTotalItems = Object.values(mergedWall).reduce((s, g: any) => s + Math.max(0, Number(g?.count) || 0), 0);
+  const totalReceivedCount = Math.max(Number(existing?.totalReceivedCount || 0), computedCount);
+  const totalReceivedGiftItems = Math.max(Number(existing?.totalReceivedGiftItems || 0), computedItems, wallTotalItems);
+  const totalReceivedCharms = Math.max(Number(existing?.totalReceivedCharms || 0), computedCharms, nonNegativeNumber(userObj?.charms, 0));
+  const totalReceivedCoinsReturn = Math.max(Number(existing?.totalReceivedCoinsReturn || 0), computedCoinsReturn);
+
+  if (totalReceivedCount === 0 && Object.keys(mergedWall).length === 0) {
+    return false;
+  }
+
+  return await fsSetDoc('recipient_gift_inbox', recipientKey, {
+    recipientKey,
+    recipientId: canonicalId,
+    totalReceivedCount,
+    totalReceivedGiftItems,
+    totalReceivedCharms,
+    totalReceivedCoinsReturn,
+    receivedGifts: mergedWall,
+    recentGifts: mergedRecent,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function syncSingleUserToFirestoreRest(
+  user: any,
+  dbContext?: any,
+  rawPasswordOverride?: string
+): Promise<boolean> {
   const base = getFirestoreBaseUrl();
   if (!base || !user || !user.userId) return false;
 
   const safeUserId = sanitizeFirestoreId(user.userId);
   const nowIso = new Date().toISOString();
   const createdAt = clampString(user.createdAt, 64) || nowIso;
-  const pass = String(user.password || '').trim();
+  const candidatePass = String(rawPasswordOverride || user.password || '').trim();
+  const pass = candidatePass && !candidatePass.startsWith('$scrypt$') ? candidatePass : '';
   const roomNum = clampString(user.personalRoomId || user.roomAddress, 24);
   const phone10 = normalizePhone10(user.phone || '') || clampString(user.phone, 24) || '0000000000';
   const emailRaw = clampString(String(user.email || '').toLowerCase(), 150);
@@ -444,7 +564,6 @@ export async function syncSingleUserToFirestoreRest(user: any, dbContext?: any):
       fullAddress: clampString(user.fullAddress, 300),
       paymentAddress: clampString(user.paymentAddress, 120),
       payoutUpiId: clampString(user.payoutUpiId || user.paymentAddress, 120),
-      password: clampString(pass, 128),
       sponsorId: clampString(user.sponsorId, 64),
       sponsorName: clampString(user.sponsorName, 120),
       chosenServiceCode: clampString(user.chosenServiceCode, 24),
@@ -468,6 +587,8 @@ export async function syncSingleUserToFirestoreRest(user: any, dbContext?: any):
       roomAddress: roomNum,
       isVipRoom: Boolean(user.isVipRoom),
       vipRoomLabel: clampString(user.vipRoomLabel, 64),
+      ...(typeof user.profileSetupCompleted === 'boolean' ? { profileSetupCompleted: user.profileSetupCompleted } : {}),
+      ...(user.lastWeeklyPopupDate ? { lastWeeklyPopupDate: clampString(user.lastWeeklyPopupDate, 32) } : {}),
       registeredFromHost: clampString(user.registeredFromHost, 128) || 'esp-server',
       swiAppLink: clampString(user.swiAppLink, 500),
       swiAppNote: clampString(user.swiAppNote, 500),
@@ -677,6 +798,8 @@ export async function syncSingleUserToFirestoreRest(user: any, dbContext?: any):
         : [],
       lastDailyCheckInDate: clampString(user.lastDailyCheckInDate, 32),
       lastDailySpin: clampString(user.lastDailySpin, 64),
+      ...(user.lastWeeklyPopupDate ? { lastWeeklyPopupDate: clampString(user.lastWeeklyPopupDate, 32) } : {}),
+      ...(typeof user.profileSetupCompleted === 'boolean' ? { profileSetupCompleted: user.profileSetupCompleted } : {}),
       workspaceState: {
         lastTab: clampString(user.workspaceState?.lastTab, 48) || 'dashboard',
         lastGamingSubTab: clampString(user.workspaceState?.lastGamingSubTab, 48) || 'games',
@@ -711,7 +834,6 @@ export async function syncSingleUserToFirestoreRest(user: any, dbContext?: any):
               .slice(0, 50),
           }
         : {}),
-      password: clampString(pass, 128),
       createdAt,
       updatedAt: clampString(user.updatedAt, 64) || nowIso,
     };
@@ -812,20 +934,578 @@ export async function syncSingleUserToFirestoreRest(user: any, dbContext?: any):
 
 const pendingUserTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-export function scheduleUserFirestoreSync(dbContext: any, userOrUsers: any | any[]) {
+export function scheduleUserFirestoreSync(
+  dbContext: any,
+  userOrUsers: any | string | Array<any | string>,
+  rawPasswordOverride?: string
+) {
   const list = Array.isArray(userOrUsers) ? userOrUsers : [userOrUsers];
-  for (const u of list) {
-    if (!u || !u.userId) continue;
-    const key = String(u.userId).toLowerCase();
+  for (const item of list) {
+    const resolved =
+      typeof item === 'string'
+        ? (Array.isArray(dbContext?.users)
+            ? dbContext.users.find((candidate: any) => String(candidate?.userId || '').toLowerCase() === item.toLowerCase())
+            : null)
+        : item;
+    if (!resolved || !resolved.userId) continue;
+    const key = String(resolved.userId).toLowerCase();
     const existingTimer = pendingUserTimers.get(key);
     if (existingTimer) clearTimeout(existingTimer);
     pendingUserTimers.set(
       key,
       setTimeout(() => {
         pendingUserTimers.delete(key);
-        void syncSingleUserToFirestoreRest(u, dbContext).catch(() => {});
+        const latestUser =
+          (Array.isArray(dbContext?.users)
+            ? dbContext.users.find((candidate: any) => String(candidate?.userId || '').toLowerCase() === key)
+            : null) || resolved;
+        void syncSingleUserToFirestoreRest(latestUser, dbContext, rawPasswordOverride).catch(() => {});
       }, 350)
     );
+  }
+}
+
+// ---------- AES-256-GCM Encrypted Server Cloud Mirror & Startup Auto-Restore ----------
+
+function getMirrorCipherKey(): Buffer | null {
+  const cfg = getFirebaseConfig();
+  const explicitSecret = String(process.env.CLOUD_BACKUP_SECRET || process.env.SESSION_SECRET || '').trim();
+  const seed = explicitSecret || (cfg ? `${cfg.projectId}:${cfg.apiKey}:esp_cloud_mirror_v1` : '');
+  if (!seed) return null;
+  return crypto.createHash('sha256').update(seed, 'utf8').digest();
+}
+
+function getManifestShardId(cfg: FirebaseAppletConfig): string {
+  return `m_${sha256Hex(`${cfg.projectId}:esp_manifest_v1`).slice(0, 48)}`;
+}
+
+function getChunkShardId(cfg: FirebaseAppletConfig, chunkIndex: number): string {
+  return `c_${sha256Hex(`${cfg.projectId}:esp_chunk_v1:${chunkIndex}`).slice(0, 48)}`;
+}
+
+function encryptSnapshotText(plainText: string, key: Buffer): {
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  checksum: string;
+} {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString('hex'),
+    tag: tag.toString('hex'),
+    ciphertext: encrypted.toString('base64'),
+    checksum: sha256Hex(plainText),
+  };
+}
+
+function decryptSnapshotText(docData: Record<string, any> | null, key: Buffer): string | null {
+  if (!docData || !docData.iv || !docData.tag || !docData.ciphertext) return null;
+  try {
+    const iv = Buffer.from(String(docData.iv), 'hex');
+    const tag = Buffer.from(String(docData.tag), 'hex');
+    const encrypted = Buffer.from(String(docData.ciphertext), 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+    if (docData.checksum && sha256Hex(decrypted) !== String(docData.checksum)) {
+      return null;
+    }
+    return decrypted;
+  } catch {
+    return null;
+  }
+}
+
+function buildCompactCloudBackupPayload(dbContext: any): string {
+  const compactUsers = (Array.isArray(dbContext?.users) ? dbContext.users : []).map((u: any) => {
+    const copy = { ...u };
+    // Trim oversized inline payment screenshots above 60KB so chunks stay compact
+    if (typeof copy.paymentScreenshot === 'string' && copy.paymentScreenshot.length > 60000) {
+      copy.paymentScreenshot = copy.paymentScreenshot.slice(0, 60000);
+    }
+    return copy;
+  });
+
+  const payload = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    adminMasterKeyHash: dbContext?.adminMasterKeyHash || '',
+    settings: dbContext?.settings || {},
+    services: Array.isArray(dbContext?.services) ? dbContext.services : [],
+    homeSliderPhotos: Array.isArray(dbContext?.homeSliderPhotos) ? dbContext.homeSliderPhotos : [],
+    users: compactUsers,
+    payouts: Array.isArray(dbContext?.payouts) ? dbContext.payouts.slice(-1000) : [],
+    referrals: Array.isArray(dbContext?.referrals) ? dbContext.referrals.slice(-1000) : [],
+    transactions: Array.isArray(dbContext?.transactions) ? dbContext.transactions.slice(-1500) : [],
+    coinTransactions: Array.isArray(dbContext?.coinTransactions) ? dbContext.coinTransactions.slice(0, 1500) : [],
+    coinRecharges: Array.isArray(dbContext?.coinRecharges) ? dbContext.coinRecharges.slice(0, 1000) : [],
+    giftHistory: Array.isArray(dbContext?.giftHistory) ? dbContext.giftHistory.slice(0, 1500) : [],
+    gamePlayHistory: Array.isArray(dbContext?.gamePlayHistory) ? dbContext.gamePlayHistory.slice(0, 1500) : [],
+    giftCardRedemptions: Array.isArray(dbContext?.giftCardRedemptions) ? dbContext.giftCardRedemptions.slice(0, 500) : [],
+    complaints: Array.isArray(dbContext?.complaints) ? dbContext.complaints.slice(0, 500) : [],
+    contactMessages: Array.isArray(dbContext?.contactMessages) ? dbContext.contactMessages.slice(0, 500) : [],
+    notifications: Array.isArray(dbContext?.notifications) ? dbContext.notifications.slice(-500) : [],
+    voiceRooms: Array.isArray(dbContext?.voiceRooms) ? dbContext.voiceRooms : [],
+    dmMessages: Array.isArray(dbContext?.dmMessages) ? dbContext.dmMessages.slice(-1000) : [],
+    moments: Array.isArray(dbContext?.moments) ? dbContext.moments.slice(0, 400) : [],
+    clans: Array.isArray(dbContext?.clans) ? dbContext.clans : [],
+    families: Array.isArray(dbContext?.families) ? dbContext.families : [],
+    friendRequests: Array.isArray(dbContext?.friendRequests) ? dbContext.friendRequests.slice(0, 1000) : [],
+  };
+
+  return JSON.stringify(payload);
+}
+
+let isSnapshotSyncing = false;
+let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function syncServerCloudSnapshot(dbContext: any): Promise<boolean> {
+  const cfg = getFirebaseConfig();
+  const key = getMirrorCipherKey();
+  if (!cfg || !key || !dbContext || isSnapshotSyncing) return false;
+
+  isSnapshotSyncing = true;
+  try {
+    const serialized = buildCompactCloudBackupPayload(dbContext);
+    const dataChecksum = sha256Hex(serialized);
+    const chunkSize = 350000;
+    const chunks: string[] = [];
+    for (let i = 0; i < serialized.length; i += chunkSize) {
+      chunks.push(serialized.slice(i, i + chunkSize));
+    }
+    if (chunks.length === 0) chunks.push('{}');
+
+    const nowIso = new Date().toISOString();
+    const userCount = Array.isArray(dbContext.users) ? dbContext.users.length : 0;
+
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const enc = encryptSnapshotText(chunks[idx], key);
+      const shardId = getChunkShardId(cfg, idx);
+      const ok = await fsSetDoc('server_cloud_snapshots', shardId, {
+        shardId,
+        kind: 'chunk',
+        chunkIndex: idx,
+        chunkCount: chunks.length,
+        userCount,
+        iv: enc.iv,
+        tag: enc.tag,
+        ciphertext: enc.ciphertext,
+        checksum: enc.checksum,
+        updatedAt: nowIso,
+      });
+      if (!ok) return false;
+    }
+
+    const manifestPlain = JSON.stringify({
+      version: 1,
+      chunkCount: chunks.length,
+      userCount,
+      totalLength: serialized.length,
+      dataChecksum,
+      updatedAt: nowIso,
+    });
+    const encManifest = encryptSnapshotText(manifestPlain, key);
+    const manifestId = getManifestShardId(cfg);
+    return await fsSetDoc('server_cloud_snapshots', manifestId, {
+      shardId: manifestId,
+      kind: 'manifest',
+      chunkCount: chunks.length,
+      userCount,
+      iv: encManifest.iv,
+      tag: encManifest.tag,
+      ciphertext: encManifest.ciphertext,
+      checksum: encManifest.checksum,
+      updatedAt: nowIso,
+    });
+  } catch {
+    return false;
+  } finally {
+    isSnapshotSyncing = false;
+  }
+}
+
+let activeAdminDirPassword = '';
+
+export function setActiveAdminDirPassword(adminPassword: string) {
+  const clean = String(adminPassword || '').trim();
+  if (clean.length >= 4) {
+    activeAdminDirPassword = clean;
+  }
+}
+
+function getAdminDirCipherKey(cfg: FirebaseAppletConfig, adminPassword: string): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`${cfg.projectId}:esp_adm_dir_v1:${adminPassword}`, 'utf8')
+    .digest();
+}
+
+function getAdminDirManifestId(cfg: FirebaseAppletConfig, adminPassword: string): string {
+  return `am_${sha256Hex(`${cfg.projectId}:esp_adm_manifest_v1:${adminPassword}`).slice(0, 48)}`;
+}
+
+function getAdminDirChunkId(cfg: FirebaseAppletConfig, adminPassword: string, chunkIndex: number): string {
+  return `ac_${sha256Hex(`${cfg.projectId}:esp_adm_chunk_v1:${adminPassword}:${chunkIndex}`).slice(0, 48)}`;
+}
+
+function buildAdminDirectoryBackupPayload(dbContext: any): string {
+  const safeUsers = (Array.isArray(dbContext?.users) ? dbContext.users : []).map((u: any) => {
+    const copy = { ...u };
+    delete copy.password;
+    delete copy.activeSessions;
+    delete copy.terminatedTokens;
+    if (typeof copy.paymentScreenshot === 'string' && copy.paymentScreenshot.length > 45000) {
+      copy.paymentScreenshot = copy.paymentScreenshot.slice(0, 45000);
+    }
+    return copy;
+  });
+
+  return JSON.stringify({
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    adminMasterKeyHash: dbContext?.adminMasterKeyHash || '',
+    adminIntakePrivateKeyJwk: dbContext?.adminIntakeRsaKeys?.privateKeyJwk || null,
+    settings: dbContext?.settings || {},
+    services: Array.isArray(dbContext?.services) ? dbContext.services : [],
+    homeSliderPhotos: Array.isArray(dbContext?.homeSliderPhotos) ? dbContext.homeSliderPhotos : [],
+    users: safeUsers,
+    payouts: Array.isArray(dbContext?.payouts) ? dbContext.payouts.slice(-600) : [],
+    referrals: Array.isArray(dbContext?.referrals) ? dbContext.referrals.slice(-600) : [],
+    coinRecharges: Array.isArray(dbContext?.coinRecharges) ? dbContext.coinRecharges.slice(0, 600) : [],
+    giftCardRedemptions: Array.isArray(dbContext?.giftCardRedemptions) ? dbContext.giftCardRedemptions.slice(0, 400) : [],
+    complaints: Array.isArray(dbContext?.complaints) ? dbContext.complaints.slice(0, 400) : [],
+    contactMessages: Array.isArray(dbContext?.contactMessages) ? dbContext.contactMessages.slice(0, 400) : [],
+    giftHistory: Array.isArray(dbContext?.giftHistory) ? dbContext.giftHistory.slice(0, 800) : [],
+    coinTransactions: Array.isArray(dbContext?.coinTransactions) ? dbContext.coinTransactions.slice(0, 800) : [],
+  });
+}
+
+let isAdminDirSyncing = false;
+
+export async function syncAdminDirectorySnapshot(
+  dbContext: any,
+  adminPassOverride?: string
+): Promise<boolean> {
+  const cfg = getFirebaseConfig();
+  const pass = String(adminPassOverride || activeAdminDirPassword || '').trim();
+  if (!cfg || !pass || !dbContext || isAdminDirSyncing) return false;
+
+  if (adminPassOverride) {
+    setActiveAdminDirPassword(pass);
+  }
+
+  isAdminDirSyncing = true;
+  try {
+    const key = getAdminDirCipherKey(cfg, pass);
+    const serialized = buildAdminDirectoryBackupPayload(dbContext);
+    const dataChecksum = sha256Hex(serialized);
+    const chunkSize = 350000;
+    const chunks: string[] = [];
+    for (let i = 0; i < serialized.length; i += chunkSize) {
+      chunks.push(serialized.slice(i, i + chunkSize));
+    }
+    if (chunks.length === 0) chunks.push('{}');
+
+    const nowIso = new Date().toISOString();
+    const userCount = Array.isArray(dbContext.users) ? dbContext.users.length : 0;
+
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const enc = encryptSnapshotText(chunks[idx], key);
+      const shardId = getAdminDirChunkId(cfg, pass, idx);
+      const ok = await fsSetDoc('server_cloud_snapshots', shardId, {
+        shardId,
+        kind: 'chunk',
+        chunkIndex: idx,
+        chunkCount: chunks.length,
+        userCount,
+        iv: enc.iv,
+        tag: enc.tag,
+        ciphertext: enc.ciphertext,
+        checksum: enc.checksum,
+        updatedAt: nowIso,
+      });
+      if (!ok) return false;
+    }
+
+    const manifestPlain = JSON.stringify({
+      version: 1,
+      chunkCount: chunks.length,
+      userCount,
+      totalLength: serialized.length,
+      dataChecksum,
+      updatedAt: nowIso,
+    });
+    const encManifest = encryptSnapshotText(manifestPlain, key);
+    const manifestId = getAdminDirManifestId(cfg, pass);
+    return await fsSetDoc('server_cloud_snapshots', manifestId, {
+      shardId: manifestId,
+      kind: 'manifest',
+      chunkCount: chunks.length,
+      userCount,
+      iv: encManifest.iv,
+      tag: encManifest.tag,
+      ciphertext: encManifest.ciphertext,
+      checksum: encManifest.checksum,
+      updatedAt: nowIso,
+    });
+  } catch {
+    return false;
+  } finally {
+    isAdminDirSyncing = false;
+  }
+}
+
+export async function ensureServerIntakeRsaKeys(dbContext: any): Promise<boolean> {
+  if (!dbContext) return false;
+  try {
+    if (
+      !dbContext.adminIntakeRsaKeys ||
+      !dbContext.adminIntakeRsaKeys.publicKeyJwk ||
+      !dbContext.adminIntakeRsaKeys.privateKeyJwk
+    ) {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+      });
+      dbContext.adminIntakeRsaKeys = {
+        publicKeyJwk: publicKey.export({ format: 'jwk' }),
+        privateKeyJwk: privateKey.export({ format: 'jwk' }),
+        createdAt: new Date().toISOString(),
+      };
+    }
+    const existingPublic = await fsGetDoc('public_intake_keys', 'esp_intake_v1');
+    if (!existingPublic) {
+      await fsCreateDoc('public_intake_keys', 'esp_intake_v1', {
+        keyId: 'esp_intake_v1',
+        publicKeyJwk: dbContext.adminIntakeRsaKeys.publicKeyJwk,
+        hasAdminPassword: Boolean(dbContext.adminMasterKeyHash),
+        userCount: Array.isArray(dbContext.users) ? dbContext.users.length : 0,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pullSealedRegistrationsIntoDb(dbContext: any): Promise<{
+  imported: number;
+  users: any[];
+}> {
+  if (!dbContext || !dbContext.adminIntakeRsaKeys?.privateKeyJwk) {
+    return { imported: 0, users: [] };
+  }
+  try {
+    const sealedDocs = await fsListDocs('sealed_registrations', 200);
+    if (!sealedDocs.length) return { imported: 0, users: [] };
+
+    const privateKeyObj = crypto.createPrivateKey({
+      key: dbContext.adminIntakeRsaKeys.privateKeyJwk,
+      format: 'jwk',
+    });
+
+    if (!Array.isArray(dbContext.users)) dbContext.users = [];
+    const existingIds = new Set(dbContext.users.map((u: any) => String(u?.userId || '').toLowerCase()).filter(Boolean));
+    const existingPhones = new Set(dbContext.users.map((u: any) => normalizePhone10(u?.phone)).filter((p: string) => p.length >= 10));
+    const existingEmails = new Set(dbContext.users.map((u: any) => String(u?.email || '').trim().toLowerCase()).filter((e: string) => e.includes('@')));
+
+    let imported = 0;
+    const importedUsers: any[] = [];
+
+    for (const sdoc of sealedDocs) {
+      if (!sdoc?.encryptedKey || !sdoc?.iv || !sdoc?.ciphertext) continue;
+      try {
+        const aesRawKey = crypto.privateDecrypt(
+          {
+            key: privateKeyObj,
+            padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+            oaepHash: 'sha256',
+          },
+          Buffer.from(String(sdoc.encryptedKey), 'base64')
+        );
+        const iv = Buffer.from(String(sdoc.iv), 'base64');
+        const combined = Buffer.from(String(sdoc.ciphertext), 'base64');
+        if (combined.length <= 16) continue;
+        const authTag = combined.subarray(combined.length - 16);
+        const cipherBytes = combined.subarray(0, combined.length - 16);
+        const decipher = crypto.createDecipheriv('aes-256-gcm', aesRawKey, iv);
+        decipher.setAuthTag(authTag);
+        const plain = Buffer.concat([decipher.update(cipherBytes), decipher.final()]).toString('utf8');
+        if (sdoc.checksum && sha256Hex(plain) !== String(sdoc.checksum)) continue;
+
+        const u = JSON.parse(plain);
+        if (!u || !u.userId) continue;
+        const uidLow = String(u.userId).toLowerCase();
+        const ph = normalizePhone10(u.phone);
+        const em = String(u.email || '').trim().toLowerCase();
+
+        if (
+          existingIds.has(uidLow) ||
+          (ph.length >= 10 && existingPhones.has(ph)) ||
+          (em.includes('@') && existingEmails.has(em))
+        ) {
+          continue;
+        }
+
+        const newUser = {
+          ...u,
+          id: u.id || `usr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          role: 'member',
+          status: u.status === 'active' || u.status === 'rejected' ? u.status : (u.accountType === 'gamer' ? 'active' : 'pending'),
+          accountType: u.accountType === 'gamer' ? 'gamer' : 'business',
+          registeredFromHost: u.registeredFromHost || 'playesp.github.io',
+          createdAt: u.createdAt || sdoc.createdAt || new Date().toISOString(),
+        };
+        dbContext.users.push(newUser);
+        existingIds.add(uidLow);
+        if (ph.length >= 10) existingPhones.add(ph);
+        if (em.includes('@')) existingEmails.add(em);
+        imported++;
+        importedUsers.push(newUser);
+      } catch {
+        // skip corrupted or foreign sealed payload
+      }
+    }
+
+    return { imported, users: importedUsers };
+  } catch {
+    return { imported: 0, users: [] };
+  }
+}
+
+export function scheduleServerCloudSnapshot(dbContext: any) {
+  if (!dbContext) return;
+  if (snapshotTimer) clearTimeout(snapshotTimer);
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    void syncServerCloudSnapshot(dbContext).catch(() => {});
+    if (activeAdminDirPassword) {
+      void syncAdminDirectorySnapshot(dbContext).catch(() => {});
+    }
+  }, 2500);
+}
+
+function mergeArrayById<T extends Record<string, any>>(localArr: T[], cloudArr: T[], maxItems = 2000): T[] {
+  const existingIds = new Set<string>();
+  const out: T[] = Array.isArray(localArr) ? [...localArr] : [];
+  for (const item of out) {
+    if (item?.id) existingIds.add(String(item.id));
+  }
+  for (const item of Array.isArray(cloudArr) ? cloudArr : []) {
+    if (!item) continue;
+    const id = item.id ? String(item.id) : '';
+    if (id && existingIds.has(id)) continue;
+    if (id) existingIds.add(id);
+    out.push(item);
+  }
+  return out.slice(0, maxItems);
+}
+
+export async function restoreDatabaseFromFirestore(dbContext: any): Promise<{
+  restored: boolean;
+  restoredUsers: number;
+  totalUsers: number;
+}> {
+  const cfg = getFirebaseConfig();
+  const key = getMirrorCipherKey();
+  if (!cfg || !key || !dbContext) {
+    return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext?.users) ? dbContext.users.length : 0 };
+  }
+
+  try {
+    const manifestDoc = await fsGetDoc('server_cloud_snapshots', getManifestShardId(cfg));
+    const manifestRaw = decryptSnapshotText(manifestDoc, key);
+    if (!manifestRaw) {
+      return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext.users) ? dbContext.users.length : 0 };
+    }
+    const manifest = JSON.parse(manifestRaw);
+    const chunkCount = Number(manifest?.chunkCount || 0);
+    if (!Number.isInteger(chunkCount) || chunkCount <= 0 || chunkCount > 200) {
+      return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext.users) ? dbContext.users.length : 0 };
+    }
+
+    const parts: string[] = [];
+    for (let idx = 0; idx < chunkCount; idx++) {
+      const chunkDoc = await fsGetDoc('server_cloud_snapshots', getChunkShardId(cfg, idx));
+      const chunkPlain = decryptSnapshotText(chunkDoc, key);
+      if (chunkPlain === null) {
+        return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext.users) ? dbContext.users.length : 0 };
+      }
+      parts.push(chunkPlain);
+    }
+
+    const combined = parts.join('');
+    if (manifest.dataChecksum && sha256Hex(combined) !== String(manifest.dataChecksum)) {
+      return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext.users) ? dbContext.users.length : 0 };
+    }
+
+    const cloudData = JSON.parse(combined);
+    if (!cloudData || !Array.isArray(cloudData.users)) {
+      return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext.users) ? dbContext.users.length : 0 };
+    }
+
+    if (!Array.isArray(dbContext.users)) dbContext.users = [];
+    const localIds = new Set(dbContext.users.map((u: any) => String(u?.userId || '').toLowerCase()).filter(Boolean));
+    const localPhones = new Set(dbContext.users.map((u: any) => normalizePhone10(u?.phone)).filter((p: string) => p.length >= 10));
+    const localEmails = new Set(dbContext.users.map((u: any) => String(u?.email || '').trim().toLowerCase()).filter((e: string) => e.includes('@')));
+
+    let restoredUsers = 0;
+    for (const cloudUser of cloudData.users) {
+      if (!cloudUser || !cloudUser.userId) continue;
+      const uidLow = String(cloudUser.userId).toLowerCase();
+      const ph = normalizePhone10(cloudUser.phone);
+      const em = String(cloudUser.email || '').trim().toLowerCase();
+      if (localIds.has(uidLow) || (ph.length >= 10 && localPhones.has(ph)) || (em.includes('@') && localEmails.has(em))) {
+        continue;
+      }
+      dbContext.users.push(cloudUser);
+      localIds.add(uidLow);
+      if (ph.length >= 10) localPhones.add(ph);
+      if (em.includes('@')) localEmails.add(em);
+      restoredUsers++;
+    }
+
+    if (cloudData.adminMasterKeyHash && !dbContext.adminMasterKeyHash) {
+      dbContext.adminMasterKeyHash = cloudData.adminMasterKeyHash;
+    }
+    if (cloudData.settings && (!dbContext.settings || restoredUsers > 0)) {
+      dbContext.settings = { ...(cloudData.settings || {}), ...(dbContext.settings || {}) };
+    }
+    if (Array.isArray(cloudData.services) && (!Array.isArray(dbContext.services) || dbContext.services.length === 0)) {
+      dbContext.services = cloudData.services;
+    }
+    if (Array.isArray(cloudData.homeSliderPhotos) && (!Array.isArray(dbContext.homeSliderPhotos) || dbContext.homeSliderPhotos.length === 0)) {
+      dbContext.homeSliderPhotos = cloudData.homeSliderPhotos;
+    }
+
+    dbContext.payouts = mergeArrayById(dbContext.payouts || [], cloudData.payouts || [], 1500);
+    dbContext.referrals = mergeArrayById(dbContext.referrals || [], cloudData.referrals || [], 1500);
+    dbContext.transactions = mergeArrayById(dbContext.transactions || [], cloudData.transactions || [], 2000);
+    dbContext.coinTransactions = mergeArrayById(dbContext.coinTransactions || [], cloudData.coinTransactions || [], 2000);
+    dbContext.coinRecharges = mergeArrayById(dbContext.coinRecharges || [], cloudData.coinRecharges || [], 1200);
+    dbContext.giftHistory = mergeArrayById(dbContext.giftHistory || [], cloudData.giftHistory || [], 2000);
+    dbContext.gamePlayHistory = mergeArrayById(dbContext.gamePlayHistory || [], cloudData.gamePlayHistory || [], 2000);
+    dbContext.giftCardRedemptions = mergeArrayById(dbContext.giftCardRedemptions || [], cloudData.giftCardRedemptions || [], 800);
+    dbContext.complaints = mergeArrayById(dbContext.complaints || [], cloudData.complaints || [], 800);
+    dbContext.contactMessages = mergeArrayById(dbContext.contactMessages || [], cloudData.contactMessages || [], 800);
+    dbContext.notifications = mergeArrayById(dbContext.notifications || [], cloudData.notifications || [], 1000);
+    dbContext.voiceRooms = mergeArrayById(dbContext.voiceRooms || [], cloudData.voiceRooms || [], 500);
+    dbContext.dmMessages = mergeArrayById(dbContext.dmMessages || [], cloudData.dmMessages || [], 1500);
+    dbContext.moments = mergeArrayById(dbContext.moments || [], cloudData.moments || [], 600);
+    dbContext.clans = mergeArrayById(dbContext.clans || [], cloudData.clans || [], 200);
+    dbContext.families = mergeArrayById(dbContext.families || [], cloudData.families || [], 200);
+    dbContext.friendRequests = mergeArrayById(dbContext.friendRequests || [], cloudData.friendRequests || [], 1500);
+
+    return {
+      restored: restoredUsers > 0,
+      restoredUsers,
+      totalUsers: dbContext.users.length,
+    };
+  } catch {
+    return { restored: false, restoredUsers: 0, totalUsers: Array.isArray(dbContext?.users) ? dbContext.users.length : 0 };
   }
 }
 
@@ -833,6 +1513,13 @@ export async function syncAllDatabaseToFirestore(dbContext: any): Promise<number
   if (!dbContext || !Array.isArray(dbContext.users)) return 0;
   const base = getFirestoreBaseUrl();
   if (!base) return 0;
+
+  // Always write full encrypted cloud snapshot first so 100% of users & scrypt hashes are recoverable
+  await ensureServerIntakeRsaKeys(dbContext).catch(() => false);
+  await syncServerCloudSnapshot(dbContext).catch(() => false);
+  if (activeAdminDirPassword) {
+    await syncAdminDirectorySnapshot(dbContext).catch(() => false);
+  }
 
   let synced = 0;
   for (const user of dbContext.users) {
@@ -862,6 +1549,22 @@ export async function syncAllDatabaseToFirestore(dbContext: any): Promise<number
   for (const gp of allPlays) {
     const clean = sanitizeCompactGamePlay(gp, gp?.userId || 'ESP');
     if (clean) await fsCreateDoc('cloud_gameplay_history', clean.id, clean);
+  }
+
+  // Pre-populate zero-PII recipient_gift_inbox for all recipients who have received gifts
+  const recipientUserIds = new Set<string>();
+  for (const u of dbContext.users) {
+    if (u?.userId && u.receivedGifts && Object.keys(u.receivedGifts).length > 0) {
+      recipientUserIds.add(String(u.userId));
+    }
+  }
+  for (const gf of Array.isArray(dbContext.giftHistory) ? dbContext.giftHistory : []) {
+    if (gf?.recipientId && String(gf.recipientId).toUpperCase() !== 'STAGE') {
+      recipientUserIds.add(String(gf.recipientId));
+    }
+  }
+  for (const rId of recipientUserIds) {
+    await syncRecipientGiftInboxRest(rId, dbContext).catch(() => false);
   }
 
   return synced;

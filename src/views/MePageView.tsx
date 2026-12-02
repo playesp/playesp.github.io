@@ -77,6 +77,7 @@ interface MePageViewProps {
   onShowIdCard: () => void;
   onOpenAdmin: () => void;
   onLogout: () => void;
+  onOpenProfileSetup?: () => void;
   onOpenVoiceRoom?: (roomCode: string) => void;
 }
 
@@ -102,6 +103,7 @@ export const MePageView: React.FC<MePageViewProps> = ({
   onShowIdCard,
   onOpenAdmin,
   onLogout,
+  onOpenProfileSetup,
   onOpenVoiceRoom,
 }) => {
   const [viewMode, setViewMode] = useState<'me' | 'edit-profile'>('me');
@@ -1698,13 +1700,27 @@ export const MePageView: React.FC<MePageViewProps> = ({
 
               {activeSheet === 'settings' && (
                 <div className="space-y-2.5">
+                  {onOpenProfileSetup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSheet(null);
+                        onOpenProfileSetup();
+                      }}
+                      className="w-full min-h-[44px] p-3 rounded-xl bg-[#f5f8ff] hover:bg-blue-100/70 border border-blue-200 flex items-center justify-between text-xs font-black text-[#2874f0] cursor-pointer"
+                    >
+                      <span>Fixed Profile Setup (Mode, Privacy &amp; UPI)</span>
+                      <ChevronRight className="w-4 h-4 text-[#2874f0]" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
                       setActiveSheet(null);
                       setViewMode('edit-profile');
                     }}
-                    className="w-full p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center justify-between text-xs font-black cursor-pointer"
+                    className="w-full min-h-[44px] p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 flex items-center justify-between text-xs font-black cursor-pointer"
                   >
                     <span>Edit Profile &amp; Copy User ID</span>
                     <ChevronRight className="w-4 h-4 text-slate-400" />

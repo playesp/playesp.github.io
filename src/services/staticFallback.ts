@@ -70,9 +70,29 @@ import {
   ALL_GIFTS_CATALOG,
   resolveCanonicalGiftId,
 } from '../config/giftCatalog.ts';
+import { isVerifiedOwnerAdmin } from './firebase.ts';
 
 const STORAGE_KEY = 'esp_static_db_v2';
 const todayStr = (): string => getIstDateString();
+
+function hashStaticSecret(secret: string): string {
+  const s = String(secret || '').trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i * 17);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `$static$${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function sanitizeStaticUser(user: UserProfile): UserProfile {
+  const { password: _pw, terminatedTokens: _tt, ...safe } = user as any;
+  return safe as UserProfile;
+}
 
 const MAX_STATIC_DEVICES = 4;
 
@@ -107,6 +127,7 @@ interface StaticDb {
   customVoiceRooms: any[];
   directMessages?: DirectMessageRecord[];
   customPlaylistTracks?: any[];
+  adminMasterKeyHash?: string;
   adminSessions?: AdminSession[];
   terminatedAdminTokens?: string[];
 }
@@ -1075,7 +1096,7 @@ function createInitialStaticDb(): StaticDb {
     fullAddress: 'ESP Headquarters, Bihar, India',
     paymentAddress: '8877490845@SPICEPAY',
     payoutUpiId: '8877490845@SPICEPAY',
-    password: 'admin',
+    password: '',
     sponsorId: 'FOUNDER',
     sponsorName: 'ESP SYSTEM FOUNDER',
     chosenServiceCode: 'OES',
@@ -1229,10 +1250,12 @@ function matchesStaticIdentifier(u: UserProfile, rawIdentifier: string): boolean
 
 function isStaticPasswordMatch(storedPassword: string | undefined, inputPassword: string): boolean {
   if (!storedPassword || !storedPassword.trim()) return false;
-  const rawInput = String(inputPassword ?? '');
-  if (storedPassword === rawInput) return true;
-  const trimmedInput = rawInput.trim();
-  return trimmedInput.length > 0 && storedPassword.trim() === trimmedInput;
+  const rawInput = String(inputPassword ?? '').trim();
+  if (!rawInput) return false;
+  if (storedPassword.startsWith('$static$')) {
+    return hashStaticSecret(rawInput) === storedPassword;
+  }
+  return storedPassword === String(inputPassword ?? '') || storedPassword.trim() === rawInput;
 }
 
 function mergeLegacyBackupUsers(db: StaticDb) {
@@ -1303,8 +1326,24 @@ function findUser(db: StaticDb, idOrUserId: string): UserProfile | undefined {
   );
 }
 
-function verifyAdminPass(pass?: string): boolean {
-  return pass === 'RAINAKSH' || pass === 'ESP@Admin2026' || pass === 'ESP_Admin_9988#Secure';
+function verifyStaticAdminAuth(
+  db: StaticDb,
+  headersObj: Record<string, string>,
+  pass?: string
+): boolean {
+  if (isVerifiedOwnerAdmin()) return true;
+  const tok = String(headersObj?.['x-admin-token'] || '').trim();
+  if (
+    tok &&
+    !(db.terminatedAdminTokens || []).includes(tok) &&
+    Array.isArray(db.adminSessions) &&
+    db.adminSessions.some(s => s.token === tok)
+  ) {
+    return true;
+  }
+  const cleanPass = String(pass || '').trim();
+  if (!cleanPass || !db.adminMasterKeyHash) return false;
+  return hashStaticSecret(cleanPass) === db.adminMasterKeyHash;
 }
 
 function createStaticUserSession(
@@ -1703,7 +1742,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, settings: db.settings };
   }
   if (path === '/api/settings' && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
     const { adminPassword: _ap, ...rest } = body;
     db.settings = { ...db.settings, ...rest };
     saveDb(db);
@@ -1713,7 +1752,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, services: db.services };
   }
   if (path === '/api/services' && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
     const srv: ServiceItem = {
       id: `srv-${Date.now()}`,
       code: (body.newService?.code || 'NEW').toUpperCase(),
@@ -1735,7 +1774,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, service: srv, services: db.services };
   }
   if (path.startsWith('/api/services/') && method === 'DELETE') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
     const id = path.split('/').pop();
     db.services = db.services.filter(s => s.id !== id);
     saveDb(db);
@@ -1991,13 +2030,17 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       role: 'member',
       registeredFromHost:
         String(body.registeredFromHost || (typeof window !== 'undefined' ? window.location.hostname : 'playesp.github.io')).slice(0, 128),
+      profileSetupCompleted: false,
       avatar: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(userId)}`,
       createdAt: new Date().toISOString(),
     });
+    if (newUser.password && !newUser.password.startsWith('$static$')) {
+      newUser.password = hashStaticSecret(newUser.password);
+    }
     db.users.unshift(newUser);
     ensureStaticPersonalRoom(db, newUser);
     saveDb(db);
-    return { success: true, user: newUser, sessionToken };
+    return { success: true, user: sanitizeStaticUser(newUser), sessionToken };
   }
 
   if (path === '/api/health' && method === 'GET') {
@@ -2055,11 +2098,11 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     saveDb(db);
     return {
       success: true,
-      user: {
+      user: sanitizeStaticUser({
         ...user,
         maxDevices: MAX_STATIC_DEVICES,
         activeSessions: user.activeSessions?.map(s => ({ ...s, isCurrent: s.token === sessionToken })),
-      },
+      }),
       sessionToken,
     };
   }
@@ -2084,8 +2127,42 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, remainingDevices: user?.activeSessions?.length || 0 };
   }
 
+  if (path.match(/^\/api\/user\/[^/]+\/weekly-popup-seen$/) && method === 'POST') {
+    const uid = decodeURIComponent(path.split('/')[3] || '');
+    const user = findUser(db, uid);
+    if (!user) return { success: false, message: 'User not found' };
+    user.lastWeeklyPopupDate = String(body.date || todayStr()).trim() || todayStr();
+    user.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return { success: true, lastWeeklyPopupDate: user.lastWeeklyPopupDate, user: sanitizeStaticUser(user) };
+  }
+
+  if (path === '/api/admin/auth/status' && method === 'GET') {
+    return { success: true, needsSetup: !db.adminMasterKeyHash, maxDevices: MAX_STATIC_DEVICES };
+  }
+  if (path === '/api/admin/auth/bootstrap' && method === 'POST') {
+    if (db.adminMasterKeyHash) {
+      return { success: false, message: 'Admin पासवर्ड पहले से सेट है।' };
+    }
+    const cleanPass = String(body.newPassword || '').trim();
+    if (cleanPass.length < 6) {
+      return { success: false, message: 'कम से कम 6 अक्षरों का Admin Password सेट करें।' };
+    }
+    db.adminMasterKeyHash = hashStaticSecret(cleanPass);
+    const res = createStaticAdminSession(db, body);
+    saveDb(db);
+    return {
+      success: true,
+      adminToken: res.adminToken,
+      maxDevices: MAX_STATIC_DEVICES,
+      activeSessions: (db.adminSessions || []).map(s => ({ ...s, token: undefined, isCurrent: s.token === res.adminToken })),
+    };
+  }
   if (path === '/api/admin/auth/login' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) {
+    if (!db.adminMasterKeyHash && !isVerifiedOwnerAdmin()) {
+      return { success: false, code: 'ADMIN_BOOTSTRAP_REQUIRED', message: 'कृपया पहले Admin Password सेट करें या Google Owner Sign-In करें।' };
+    }
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) {
       return { success: false, message: 'गलत Admin Password!' };
     }
     const res = createStaticAdminSession(db, body);
@@ -2118,6 +2195,10 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (tok && (db.terminatedAdminTokens || []).includes(tok)) {
       return { success: false, valid: false, sessionTerminated: true, message: 'यह Admin डिवाइस रिमोटली लॉगआउट किया गया है।' };
     }
+    const ok = verifyStaticAdminAuth(db, { ...headersObj, 'x-admin-token': tok || headersObj['x-admin-token'] || '' }, adminPassHeader);
+    if (!ok) {
+      return { success: false, valid: false, message: 'Unauthorized Admin session' };
+    }
     return {
       success: true,
       valid: true,
@@ -2126,6 +2207,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/sessions' && method === 'GET') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const tok = String(headersObj['x-admin-token'] || search.get('adminToken') || '').trim();
     return {
       success: true,
@@ -2561,16 +2643,29 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       if (accountType === 'business' || accountType === 'gamer') {
         user.accountType = accountType;
       }
+      if (body.privacySettings && typeof body.privacySettings === 'object') {
+        user.privacySettings = {
+          showPhone: Boolean(body.privacySettings.showPhone),
+          showEmail: Boolean(body.privacySettings.showEmail),
+          showAddress: Boolean(body.privacySettings.showAddress),
+        };
+      }
+      if (body.profileSetupCompleted !== undefined) {
+        user.profileSetupCompleted = Boolean(body.profileSetupCompleted);
+      }
+      if (body.lastWeeklyPopupDate !== undefined) {
+        user.lastWeeklyPopupDate = String(body.lastWeeklyPopupDate).slice(0, 20);
+      }
       trackStaticTask(user, 'profile_completed', 1);
       saveDb(db);
-      return { success: true, user };
+      return { success: true, user: sanitizeStaticUser(user) };
     }
     if (sub === 'avatar' && method === 'POST') {
       if (!user) return { success: false, message: 'User not found' };
       user.avatar = body.avatar;
       trackStaticTask(user, 'profile_completed', 1);
       saveDb(db);
-      return { success: true, message: 'Avatar updated', avatar: user.avatar, user };
+      return { success: true, message: 'Avatar updated', avatar: user.avatar, user: sanitizeStaticUser(user) };
     }
     if (sub === 'server-state' && method === 'POST') {
       if (!user) return { success: false, message: 'User not found' };
@@ -2579,7 +2674,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       }
       if (body.voiceEffect) user.voiceEffect = body.voiceEffect;
       saveDb(db);
-      return { success: true, user };
+      return { success: true, user: sanitizeStaticUser(user) };
     }
     if (sub === 'withdraw' && method === 'POST') {
       if (!user) return { success: false, message: 'User not found' };
@@ -4643,13 +4738,13 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path === '/api/gift-cards/redemptions') {
     const uid = search.get('userId') || '';
-    if (adminPassHeader && verifyAdminPass(adminPassHeader)) {
+    if (verifyStaticAdminAuth(db, headersObj, adminPassHeader)) {
       return { success: true, redemptions: db.giftCardRedemptions };
     }
     return { success: true, redemptions: db.giftCardRedemptions.filter(r => r.userId.toLowerCase() === uid.toLowerCase()) };
   }
   if (path.match(/^\/api\/admin\/gift-cards\/[^/]+\/fulfill$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const r = db.giftCardRedemptions.find(x => x.id === id);
     if (!r) return { success: false, message: 'Not found' };
@@ -4669,7 +4764,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path === '/api/home-slider-photos') return { success: true, photos: db.homeSliderPhotos };
   if (path === '/api/admin/home-slider-photos' && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     db.homeSliderPhotos = body.photos || [];
     saveDb(db);
     return { success: true, message: 'Slider saved', photos: db.homeSliderPhotos };
@@ -4706,14 +4801,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
 
   // Admin Overview, Payouts Approve/Reject, Coin Recharges & Management
   if (path === '/api/admin/overview') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Invalid Admin Security Key' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Invalid Admin Security Key' };
     ensureAllStaticRooms(db);
     saveDb(db);
     return {
       success: true,
       settings: db.settings,
       services: db.services,
-      users: db.users,
+      users: db.users.map(sanitizeStaticUser),
       referrals: db.referrals,
       payouts: db.payouts,
       coinRecharges: db.coinRecharges,
@@ -4732,7 +4827,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/import-cloud-users' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const incoming = Array.isArray(body.users) ? body.users : [];
     const incomingUpgrades = Array.isArray(body.upgrades) ? body.upgrades : [];
     let importedCount = 0;
@@ -5013,7 +5108,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, importedCount, updatedCount, totalUsers: db.users.length, users: db.users };
   }
   if (path === '/api/admin/vip-rooms/check' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const rooms = ensureAllStaticRooms(db);
     const raw = String(body.roomNumber || '').trim();
     if (!/^\d{3,10}$/.test(raw)) {
@@ -5041,7 +5136,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/vip-rooms/assign' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const user = findUser(db, body.targetUserId);
     if (!user) return { success: false, message: 'User not found' };
     const cleanNum = String(body.roomNumber || '').trim();
@@ -5068,10 +5163,10 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     room.isVipRoom = vipFlag;
     room.vipRoomLabel = user.vipRoomLabel;
     saveDb(db);
-    return { success: true, message: `✅ ${user.fullName} के लॉक Room ID "#${cleanNum}" पर VIP Badge अपडेट हो गया!`, user, room };
+    return { success: true, message: `✅ ${user.fullName} के लॉक Room ID "#${cleanNum}" पर VIP Badge अपडेट हो गया!`, user: sanitizeStaticUser(user), room };
   }
   if (path === '/api/admin/vip-rooms/reset' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return {
       success: false,
       code: 'IMMUTABLE_IDENTITY_LOCKED',
@@ -5079,7 +5174,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path.match(/^\/api\/admin\/users\/[^/]+\/status$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const uid = decodeURIComponent(path.split('/')[4]);
     const user = findUser(db, uid);
     if (user) {
@@ -5094,10 +5189,10 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       }
       saveDb(db);
     }
-    return { success: true, user };
+    return { success: true, user: user ? sanitizeStaticUser(user) : undefined };
   }
   if (path.match(/^\/api\/admin\/payouts\/[^/]+\/approve$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const pid = decodeURIComponent(path.split('/')[4]);
     const p = db.payouts.find(x => x.id === pid);
     if (!p) return { success: false, message: 'Payout not found' };
@@ -5110,7 +5205,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, payout: p };
   }
   if (path.match(/^\/api\/admin\/payouts\/[^/]+\/reject$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const pid = decodeURIComponent(path.split('/')[4]);
     const p = db.payouts.find(x => x.id === pid);
     if (!p) return { success: false, message: 'Payout not found' };
@@ -5124,7 +5219,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, message: 'Payout rejected & refunded', payout: p };
   }
   if (path.match(/^\/api\/admin\/coin-recharges\/[^/]+\/approve$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const o = db.coinRecharges.find(x => x.id === id);
     if (o && o.status !== 'approved') {
@@ -5136,14 +5231,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, order: o };
   }
   if (path.match(/^\/api\/admin\/coin-recharges\/[^/]+\/reject$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const o = db.coinRecharges.find(x => x.id === id);
     if (o) { o.status = 'rejected'; saveDb(db); }
     return { success: true, order: o };
   }
   if (path.match(/^\/api\/admin\/users\/[^/]+\/share-swi-app$/) && method === 'POST') {
-    if (!verifyAdminPass(adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const uid = decodeURIComponent(path.split('/')[4]);
     const user = findUser(db, uid);
     if (user) {
@@ -5152,10 +5247,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       user.swiAppSharedAt = new Date().toISOString();
       saveDb(db);
     }
-    return { success: true, message: 'SWI 3.3% App Link shared!', user };
+    return { success: true, message: 'SWI 3.3% App Link shared!', user: user ? sanitizeStaticUser(user) : undefined };
   }
-  if (path === '/api/admin/upgrades') return { success: true, upgrades: db.planUpgrades };
+  if (path === '/api/admin/upgrades') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    return { success: true, upgrades: db.planUpgrades };
+  }
   if (path.match(/^\/api\/admin\/upgrades\/[^/]+\/status$/) && method === 'POST') {
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const upg = db.planUpgrades.find(u => u.id === id);
     if (upg) {
@@ -5180,13 +5279,26 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     }
     return { success: true, message: 'Upgrade updated' };
   }
-  if (path === '/api/admin/coin-recharges') return { success: true, coinRecharges: db.coinRecharges };
-  if (path === '/api/admin/complaints') return { success: true, complaints: db.complaints };
-  if (path === '/api/admin/contact-messages') return { success: true, messages: db.contactMessages };
-  if (path === '/api/admin/users/activity-overview') {
-    return { success: true, totalUsers: db.users.length, onlineCount: db.users.filter(u => u.isOnline).length, onlineUsers: db.users.filter(u => u.isOnline), recentSessions: db.activitySessions };
+  if (path === '/api/admin/coin-recharges') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    return { success: true, coinRecharges: db.coinRecharges };
   }
-  if (path === '/api/admin/user-audits') return { success: true, userAudits: db.users };
+  if (path === '/api/admin/complaints') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    return { success: true, complaints: db.complaints };
+  }
+  if (path === '/api/admin/contact-messages') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    return { success: true, messages: db.contactMessages };
+  }
+  if (path === '/api/admin/users/activity-overview') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    return { success: true, totalUsers: db.users.length, onlineCount: db.users.filter(u => u.isOnline).length, onlineUsers: db.users.filter(u => u.isOnline).map(sanitizeStaticUser), recentSessions: db.activitySessions };
+  }
+  if (path === '/api/admin/user-audits') {
+    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    return { success: true, userAudits: db.users.map(sanitizeStaticUser) };
+  }
 
   // Relationships, Families, PK Battles, Events & Admin Coin Grant static fallback
   if (path === '/api/social/relationships/buy-token' && method === 'POST') {
@@ -5322,7 +5434,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/users/adjust-coins' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const user = findUser(db, body.userIdentifier);
     if (!user) return { success: false, message: 'User not found' };
     const amt = Math.max(1, Math.round(Number(body.amount) || 0));
@@ -5344,7 +5456,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return {
       success: true,
       message: `✅ ${user.fullName} (${user.userId}) को ${actionMode === 'credit' ? '+' : '-'}${amt} Coins अपडेट!`,
-      user,
+      user: sanitizeStaticUser(user),
       transaction: createdTx,
       balanceBefore: before,
       balanceAfter: after,
@@ -5364,7 +5476,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     room.roomTier = spec.id;
     room.isPremiumRoom = spec.id !== 'normal';
     saveDb(db);
-    return { success: true, roomPayload: buildStaticRoomDetail(db, room, user.userId), user };
+    return { success: true, roomPayload: buildStaticRoomDetail(db, room, user.userId), user: sanitizeStaticUser(user) };
   }
   if (path.match(/^\/api\/game\/voice-rooms\/[^/]+\/pk\//) && method === 'POST') {
     const parts = path.split('/');
@@ -5385,7 +5497,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, roomPayload: buildStaticRoomDetail(db, room) };
   }
   if (path === '/api/admin/users/create' && method === 'POST') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const cleanFullName = String(body.fullName || '').trim();
     const cleanPhone = String(body.phone || '').trim();
     const cleanPass = String(body.password || '').trim();
@@ -5408,7 +5520,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       fullAddress: 'ESP PLAY Arena',
       paymentAddress: '',
       payoutUpiId: '',
-      password: cleanPass,
+      password: hashStaticSecret(cleanPass),
       sponsorId: db.settings.ownerSponsorId,
       sponsorName: db.settings.ownerName,
       chosenServiceCode: 'GAME',
@@ -5441,10 +5553,10 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     });
     db.users.push(created);
     saveDb(db);
-    return { success: true, user: created, message: `✅ नया खिलाड़ी "${created.fullName}" बन गया!` };
+    return { success: true, user: sanitizeStaticUser(created), message: `✅ नया खिलाड़ी "${created.fullName}" बन गया!` };
   }
   if (path.match(/^\/api\/admin\/user\/[^/]+\/edit-details$/) && method === 'PUT') {
-    if (!verifyAdminPass(body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const uid = decodeURIComponent(path.split('/')[4]);
     const user = findUser(db, uid);
     if (!user) return { success: false, message: 'User not found' };
@@ -5489,7 +5601,9 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       user.paymentAddress = String(body.paymentAddress).trim();
       user.payoutUpiId = String(body.payoutUpiId !== undefined ? body.payoutUpiId : body.paymentAddress).trim();
     }
-    if (body.password && String(body.password).length >= 3) user.password = String(body.password).trim();
+    if (body.password && String(body.password).trim().length >= 3) {
+      user.password = hashStaticSecret(String(body.password).trim());
+    }
     if (body.balance !== undefined && !isNaN(Number(body.balance))) user.balance = Math.max(0, Number(body.balance));
     let createdCoinTx: CoinTransactionRecord | null = null;
     if (body.coins !== undefined && !isNaN(Number(body.coins))) {
@@ -5543,7 +5657,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (body.clanName) user.clanName = String(body.clanName).trim();
     (user as any).updatedAt = new Date().toISOString();
     saveDb(db);
-    return { success: true, user, coinTransaction: createdCoinTx, message: 'डिटेल्स व कंट्रोल सेटिंग्स अपडेट हो गईं!' };
+    return { success: true, user: sanitizeStaticUser(user), coinTransaction: createdCoinTx, message: 'डिटेल्स व कंट्रोल सेटिंग्स अपडेट हो गईं!' };
   }
   if (path.match(/^\/api\/game\/voice-rooms\/[^/]+\/set-effect$/) && method === 'POST') {
     const rid = decodeURIComponent(path.split('/')[4]);
@@ -5579,7 +5693,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
     room.activePackets.unshift(packet);
     saveDb(db);
-    return { success: true, packet, user, roomPayload: buildStaticRoomDetail(db, room, user.userId) };
+    return { success: true, packet, user: sanitizeStaticUser(user), roomPayload: buildStaticRoomDetail(db, room, user.userId) };
   }
   if (path.match(/^\/api\/game\/voice-rooms\/[^/]+\/claim-packet$/) && method === 'POST') {
     const rid = decodeURIComponent(path.split('/')[4]);
@@ -5595,7 +5709,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     user.coins = (user.coins || 0) + won;
     user.gameXp = (user.gameXp || 0) + xp;
     saveDb(db);
-    return { success: true, coinsWon: won, xpWon: xp, packetType: packet.packetType, user, roomPayload: buildStaticRoomDetail(db, room, user.userId) };
+    return { success: true, coinsWon: won, xpWon: xp, packetType: packet.packetType, user: sanitizeStaticUser(user), roomPayload: buildStaticRoomDetail(db, room, user.userId) };
   }
   if (path === '/api/dm/thread' && method === 'GET') {
     const uid = search.get('userId') || '';
@@ -5630,7 +5744,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     db.directMessages.push(msg);
     saveDb(db);
     const thread = db.directMessages.filter(m => (m.fromUserId === sender.userId && m.toUserId === recipient.userId) || (m.fromUserId === recipient.userId && m.toUserId === sender.userId));
-    return { success: true, message: msg, thread, user: sender };
+    return { success: true, message: msg, thread, user: sanitizeStaticUser(sender) };
   }
   if (path === '/api/admin/time-weekly-stats' && method === 'GET') {
     const today = todayStr();
@@ -5682,7 +5796,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return {
       success: true,
       message: `✅ ${target.fullName} (${target.userId}) का Weekly Claim लॉक रीसेट हो गया!`,
-      user: target,
+      user: sanitizeStaticUser(target),
     };
   }
 

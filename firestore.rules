@@ -29,6 +29,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
+        request.auth.token.email == 'rainakshworld@gmail.com' ||
         request.auth.token.email == 'ashokraj7676767676@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -70,7 +71,8 @@ service cloud.firestore {
           'clanName', 'avatar', 'coverPhoto', 'bio',
           'gender', 'location', 'friendsList', 'gamingId', 'personalRoomId',
           'roomAddress', 'isVipRoom', 'vipRoomLabel', 'todayActiveness', 'loginStreak', 'claimedDays',
-          'lastDailyCheckInDate', 'lastDailySpin', 'workspaceState', 'registeredFromHost',
+          'lastDailyCheckInDate', 'lastDailySpin', 'lastWeeklyPopupDate', 'profileSetupCompleted',
+          'workspaceState', 'registeredFromHost',
           'swiAppLink', 'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'phoneLockKey', 'emailLockKey', 'role', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.userId) &&
@@ -130,6 +132,8 @@ service cloud.firestore {
         (!('claimedDays' in data) || (data.claimedDays is list && data.claimedDays.size() <= 7)) &&
         (!('lastDailyCheckInDate' in data) || isValidString(data.lastDailyCheckInDate, 0, 32)) &&
         (!('lastDailySpin' in data) || isValidString(data.lastDailySpin, 0, 64)) &&
+        (!('lastWeeklyPopupDate' in data) || isValidString(data.lastWeeklyPopupDate, 0, 32)) &&
+        (!('profileSetupCompleted' in data) || data.profileSetupCompleted is bool) &&
         (!('workspaceState' in data) || isValidWorkspaceState(data.workspaceState)) &&
         (!('registeredFromHost' in data) || isValidString(data.registeredFromHost, 0, 128)) &&
         (!('swiAppLink' in data) || isValidString(data.swiAppLink, 0, 500)) &&
@@ -150,7 +154,7 @@ service cloud.firestore {
           'chosenServiceCode', 'chosenServiceName', 'joiningFee', 'joiningDate',
           'paymentUtr', 'paymentScreenshot', 'status', 'accountType', 'balance', 'promoEarnings',
           'coins', 'charms', 'gameLevel', 'gameXp', 'vipTier', 'vipTitle', 'frameType', 'personalRoomId',
-          'roomAddress', 'isVipRoom', 'vipRoomLabel', 'registeredFromHost', 'swiAppLink',
+          'roomAddress', 'isVipRoom', 'vipRoomLabel', 'profileSetupCompleted', 'lastWeeklyPopupDate', 'registeredFromHost', 'swiAppLink',
           'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'phoneLockKey', 'emailLockKey', 'usernameLockKey', 'role', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.userId) &&
@@ -189,6 +193,8 @@ service cloud.firestore {
         (!('roomAddress' in data) || (data.roomAddress is string && data.roomAddress.size() <= 24)) &&
         (!('isVipRoom' in data) || data.isVipRoom is bool) &&
         (!('vipRoomLabel' in data) || (data.vipRoomLabel is string && data.vipRoomLabel.size() <= 64)) &&
+        (!('profileSetupCompleted' in data) || data.profileSetupCompleted is bool) &&
+        (!('lastWeeklyPopupDate' in data) || (data.lastWeeklyPopupDate is string && data.lastWeeklyPopupDate.size() <= 32)) &&
         (!('registeredFromHost' in data) || (data.registeredFromHost is string && data.registeredFromHost.size() <= 128)) &&
         (!('swiAppLink' in data) || (data.swiAppLink is string && data.swiAppLink.size() <= 500)) &&
         (!('swiAppNote' in data) || (data.swiAppNote is string && data.swiAppNote.size() <= 500)) &&
@@ -226,7 +232,7 @@ service cloud.firestore {
           'totalGamesLost', 'totalCoinsWon', 'totalCoinsSpent', 'joinedRoomsCount',
           'unlockedRooms', 'roomTheme', 'clanName', 'avatar', 'coverPhoto', 'bio',
           'gender', 'location', 'friendsList', 'todayActiveness', 'loginStreak', 'claimedDays',
-          'lastDailyCheckInDate', 'lastDailySpin', 'workspaceState', 'registeredFromHost', 'swiAppLink',
+          'lastDailyCheckInDate', 'lastDailySpin', 'lastWeeklyPopupDate', 'profileSetupCompleted', 'workspaceState', 'registeredFromHost', 'swiAppLink',
           'swiAppNote', 'verifiedAt', 'rejectionReason', 'rejectedAt', 'isFrozen', 'frozenReason', 'frozenAt',
           'birthday', 'priceTag', 'showEspShowOnHome', 'houseName', 'clanRole', 'receivedGifts',
           'activeRelationships', 'familyId', 'familyRole', 'unlockedRoomTiers', 'claimedEventIds',
@@ -275,7 +281,27 @@ service cloud.firestore {
         (!('activeRelationships' in data) || (data.activeRelationships is list && data.activeRelationships.size() <= 100)) &&
         (!('unlockedRoomTiers' in data) || (data.unlockedRoomTiers is list && data.unlockedRoomTiers.size() <= 20)) &&
         (!('claimedEventIds' in data) || (data.claimedEventIds is list && data.claimedEventIds.size() <= 50)) &&
+        (!('lastWeeklyPopupDate' in data) || (data.lastWeeklyPopupDate is string && data.lastWeeklyPopupDate.size() <= 32)) &&
+        (!('profileSetupCompleted' in data) || data.profileSetupCompleted is bool) &&
         (!('password' in data) || (data.password is string && data.password.size() <= 128));
+    }
+
+    function isValidServerSnapshot(data) {
+      return data.keys().hasAll(['shardId', 'kind', 'iv', 'tag', 'ciphertext', 'checksum', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'shardId', 'kind', 'chunkIndex', 'chunkCount', 'userCount',
+          'iv', 'tag', 'ciphertext', 'checksum', 'updatedAt'
+        ]) &&
+        isValidShaKey(data.shardId) &&
+        data.kind in ['manifest', 'chunk'] &&
+        isValidString(data.iv, 8, 64) &&
+        isValidString(data.tag, 8, 64) &&
+        isValidString(data.ciphertext, 4, 750000) &&
+        isValidString(data.checksum, 16, 128) &&
+        isValidString(data.updatedAt, 4, 64) &&
+        (!('chunkIndex' in data) || (data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 500)) &&
+        (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 500)) &&
+        (!('userCount' in data) || (data.userCount is number && data.userCount >= 0));
     }
 
     function isValidDeviceHistoryVault(data) {
@@ -315,7 +341,8 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'giftName', 'quantity', 'coinCost', 'senderId', 'recipientName', 'createdAt']) &&
         data.keys().hasOnly([
           'id', 'giftId', 'giftName', 'giftIcon', 'quantity', 'coinCost', 'charmValue',
-          'senderId', 'senderName', 'recipientId', 'recipientName', 'context', 'roomId', 'familyId', 'createdAt'
+          'recipientCoinsReturn', 'senderId', 'senderName', 'recipientId', 'recipientName',
+          'context', 'roomId', 'familyId', 'createdAt'
         ]) &&
         isValidId(data.id) &&
         isValidString(data.giftName, 1, 120) &&
@@ -327,11 +354,55 @@ service cloud.firestore {
         (!('giftId' in data) || isValidString(data.giftId, 0, 64)) &&
         (!('giftIcon' in data) || isValidString(data.giftIcon, 0, 32)) &&
         (!('charmValue' in data) || (data.charmValue is number && data.charmValue >= 0)) &&
+        (!('recipientCoinsReturn' in data) || (data.recipientCoinsReturn is number && data.recipientCoinsReturn >= 0)) &&
         (!('senderName' in data) || isValidString(data.senderName, 0, 120)) &&
         (!('recipientId' in data) || isValidString(data.recipientId, 0, 64)) &&
         (!('context' in data) || data.context in ['voice_room', 'family_chat', 'profile']) &&
         (!('roomId' in data) || isValidString(data.roomId, 0, 64)) &&
         (!('familyId' in data) || isValidString(data.familyId, 0, 64));
+    }
+
+    function isValidRecipientGiftInbox(data) {
+      return data.keys().hasAll([
+          'recipientKey', 'recipientId', 'totalReceivedCount', 'totalReceivedGiftItems',
+          'totalReceivedCharms', 'totalReceivedCoinsReturn', 'recentGifts', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recipientKey', 'recipientId', 'totalReceivedCount', 'totalReceivedGiftItems',
+          'totalReceivedCharms', 'totalReceivedCoinsReturn', 'receivedGifts', 'recentGifts', 'updatedAt'
+        ]) &&
+        isValidId(data.recipientKey) &&
+        isValidId(data.recipientId) &&
+        data.totalReceivedCount is number && data.totalReceivedCount >= 0 &&
+        data.totalReceivedGiftItems is number && data.totalReceivedGiftItems >= 0 &&
+        data.totalReceivedCharms is number && data.totalReceivedCharms >= 0 &&
+        data.totalReceivedCoinsReturn is number && data.totalReceivedCoinsReturn >= 0 &&
+        data.recentGifts is list && data.recentGifts.size() <= 100 &&
+        (data.recentGifts.size() == 0 || data.recentGifts[0] is map) &&
+        isValidString(data.updatedAt, 4, 64) &&
+        (!('receivedGifts' in data) || data.receivedGifts is map);
+    }
+
+    function isValidPublicIntakeKey(data) {
+      return data.keys().hasAll(['keyId', 'publicKeyJwk', 'hasAdminPassword', 'updatedAt']) &&
+        data.keys().hasOnly(['keyId', 'publicKeyJwk', 'hasAdminPassword', 'userCount', 'updatedAt']) &&
+        isValidId(data.keyId) &&
+        data.publicKeyJwk is map &&
+        data.hasAdminPassword is bool &&
+        isValidString(data.updatedAt, 4, 64) &&
+        (!('userCount' in data) || (data.userCount is number && data.userCount >= 0));
+    }
+
+    function isValidSealedRegistration(data) {
+      return data.keys().hasAll(['id', 'userId', 'encryptedKey', 'iv', 'ciphertext', 'checksum', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'encryptedKey', 'iv', 'ciphertext', 'checksum', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidString(data.encryptedKey, 32, 2000) &&
+        isValidString(data.iv, 8, 64) &&
+        isValidString(data.ciphertext, 16, 400000) &&
+        isValidString(data.checksum, 16, 128) &&
+        isValidString(data.createdAt, 4, 64);
     }
 
     function isValidCloudGamePlayHistory(data) {
@@ -769,7 +840,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'username', 'fullName', 'fullAddress', 'paymentAddress', 'payoutUpiId',
             'avatar', 'coverPhoto', 'bio', 'gender', 'location', 'friendsList',
-            'clanName', 'accountType', 'workspaceState', 'updatedAt'
+            'clanName', 'accountType', 'profileSetupCompleted', 'lastWeeklyPopupDate',
+            'workspaceState', 'updatedAt'
           ])
         )
       );
@@ -1131,6 +1203,64 @@ service cloud.firestore {
         )
       );
       allow delete: if false;
+    }
+
+    // 12. Encrypted Server Cloud Mirror Shards (Zero Enumeration, Keyed by Server Shard Hash)
+    match /server_cloud_snapshots/{shardId} {
+      allow get: if isValidShaKey(shardId);
+      allow list: if false;
+      allow create, update: if isValidShaKey(shardId) &&
+        isValidServerSnapshot(incoming()) &&
+        incoming().shardId == shardId;
+      allow delete: if false;
+    }
+
+    // 13. Zero-PII Recipient Gift Inbox (Direct Read by Known Recipient ID Only, No Enumeration)
+    match /recipient_gift_inbox/{recipientKey} {
+      allow get: if isValidId(recipientKey);
+      allow list: if false;
+      allow create: if isValidId(recipientKey) &&
+        isValidRecipientGiftInbox(incoming()) &&
+        incoming().recipientKey == recipientKey &&
+        !exists(/databases/$(database)/documents/recipient_gift_inbox/$(recipientKey));
+      allow update: if isValidId(recipientKey) &&
+        isValidRecipientGiftInbox(incoming()) &&
+        incoming().recipientKey == recipientKey && (
+          isAdmin() || (
+            incoming().recipientId == existing().recipientId &&
+            incoming().totalReceivedCount >= existing().totalReceivedCount &&
+            incoming().totalReceivedGiftItems >= existing().totalReceivedGiftItems &&
+            incoming().totalReceivedCharms >= existing().totalReceivedCharms &&
+            incoming().totalReceivedCoinsReturn >= existing().totalReceivedCoinsReturn
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 14. Public RSA-OAEP Intake Key & Admin Setup Flag (First-Writer Locked, Zero Secrets)
+    match /public_intake_keys/{keyId} {
+      allow get: if isValidId(keyId);
+      allow list: if false;
+      allow create: if isValidId(keyId) &&
+        isValidPublicIntakeKey(incoming()) &&
+        incoming().keyId == keyId &&
+        !exists(/databases/$(database)/documents/public_intake_keys/$(keyId));
+      allow update: if isAdmin() &&
+        isValidId(keyId) &&
+        isValidPublicIntakeKey(incoming()) &&
+        incoming().keyId == keyId;
+      allow delete: if false;
+    }
+
+    // 15. RSA-OAEP + AES-256-GCM Sealed Cross-Origin Registrations (Opaque Ciphertext, Zero Plaintext PII)
+    match /sealed_registrations/{regId} {
+      allow get: if isValidId(regId);
+      allow list: if true;
+      allow create: if isValidId(regId) &&
+        isValidSealedRegistration(incoming()) &&
+        incoming().id == regId &&
+        !exists(/databases/$(database)/documents/sealed_registrations/$(regId));
+      allow update, delete: if false;
     }
   }
 }

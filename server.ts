@@ -2,9 +2,16 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { attachLiveRealtimeEngine } from './server/liveRealtimeEngine.ts';
-import { syncAllDatabaseToFirestore, scheduleUserFirestoreSync } from './server/firestoreSync.ts';
+import {
+  syncAllDatabaseToFirestore,
+  scheduleUserFirestoreSync,
+  restoreDatabaseFromFirestore,
+  syncServerCloudSnapshot,
+  scheduleServerCloudSnapshot,
+} from './server/firestoreSync.ts';
 import type { 
   UserProfile, 
   ServiceItem, 
@@ -96,11 +103,35 @@ const app = express();
 const PORT = 3000;
 const MAX_DEVICE_SESSIONS = 4;
 
+function isAllowedOrigin(origin: string): boolean {
+  if (!origin) return true;
+  if (process.env.APP_URL && origin === process.env.APP_URL) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1') return true;
+    if (host.endsWith('.run.app') || host.endsWith('.github.io')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-session-token, x-admin-password, x-admin-token, x-device-id');
+  const origin = String(req.headers.origin || '').trim();
+  res.setHeader('Vary', 'Origin');
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-session-token, x-admin-password, x-admin-token, x-device-id'
+    );
+  }
   if (req.method === 'OPTIONS') {
+    if (origin && !isAllowedOrigin(origin)) {
+      return res.sendStatus(403);
+    }
     return res.sendStatus(204);
   }
   next();
@@ -118,6 +149,66 @@ app.get('/api/health', (_req, res) => {
 
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+
+// Global defense-in-depth response sanitizer: never emit password/hash/revoked-token secrets in JSON
+const REDACTED_RESPONSE_KEYS = new Set([
+  'password',
+  'passwordHash',
+  'terminatedTokens',
+  'adminMasterKey',
+  'adminMasterKeyHash',
+  'terminatedAdminTokens',
+]);
+
+function stripSecretsFromResponsePayload(value: any, callerToken?: string, depth = 0): any {
+  if (value === null || value === undefined || depth > 8) return value;
+  if (Array.isArray(value)) {
+    return value.map(item => stripSecretsFromResponsePayload(item, callerToken, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (REDACTED_RESPONSE_KEYS.has(k)) continue;
+      if (k === 'activeSessions' && Array.isArray(v)) {
+        out[k] = v.map((s: any) =>
+          s && typeof s === 'object'
+            ? {
+                ...s,
+                token: callerToken && s.token === callerToken ? s.token : '',
+                isCurrent: Boolean(s.isCurrent || (callerToken && s.token === callerToken)),
+              }
+            : s
+        );
+        continue;
+      }
+      out[k] = stripSecretsFromResponsePayload(v, callerToken, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+app.use((req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = (body?: any) => {
+    try {
+      const callerTok = String(
+        req.headers['x-session-token'] ||
+          req.body?.preferredToken ||
+          req.query?.token ||
+          ''
+      ).trim();
+      const exposedTok =
+        body && typeof body === 'object' && typeof body.sessionToken === 'string'
+          ? body.sessionToken
+          : callerTok;
+      return originalJson(stripSecretsFromResponsePayload(body, exposedTok));
+    } catch {
+      return originalJson(body);
+    }
+  };
+  next();
+});
 
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'esp_db.json');
@@ -245,7 +336,8 @@ interface Database {
   publicLoungeChat?: LiveChannelChatMessage[];
   customPlaylistTracks?: MediaPlaylistTrack[];
   friendRequests?: FriendRequestRecord[];
-  adminMasterKey: string;
+  adminMasterKey?: string;
+  adminMasterKeyHash?: string;
   adminSessions?: AdminSession[];
   terminatedAdminTokens?: string[];
 }
@@ -1064,6 +1156,56 @@ function verifyOptionalCallerSession(
   return { ok: true };
 }
 
+function requireUserSession(
+  req: express.Request,
+  res: express.Response,
+  targetUser: UserProfile | undefined
+): targetUser is UserProfile {
+  if (!targetUser) {
+    res.status(404).json({ success: false, message: 'User not found' });
+    return false;
+  }
+  if (isAdminRequestAuthorized(req)) {
+    return true;
+  }
+  const token = String(
+    req.headers['x-session-token'] ||
+      req.body?.sessionToken ||
+      req.body?.currentSessionToken ||
+      req.query?.token ||
+      ''
+  ).trim();
+  if (!token) {
+    res.status(401).json({
+      success: false,
+      code: 'SESSION_REQUIRED',
+      message: 'सुरक्षित अनुरोध हेतु सक्रिय लॉगिन सेशन आवश्यक है। कृपया लॉगिन करें।',
+    });
+    return false;
+  }
+  if (Array.isArray(targetUser.terminatedTokens) && targetUser.terminatedTokens.includes(token)) {
+    res.status(401).json({
+      success: false,
+      code: 'SESSION_TERMINATED',
+      message: 'आपका सेशन समाप्त कर दिया गया है। कृपया पुनः लॉगिन करें।',
+    });
+    return false;
+  }
+  const sess = Array.isArray(targetUser.activeSessions)
+    ? targetUser.activeSessions.find(s => s.token === token)
+    : undefined;
+  if (!sess) {
+    res.status(401).json({
+      success: false,
+      code: 'INVALID_SESSION',
+      message: 'अमान्य या समाप्त सेशन टोकन। कृपया पुनः लॉगिन करें।',
+    });
+    return false;
+  }
+  sess.lastActive = new Date().toISOString();
+  return true;
+}
+
 function getUserGiftIdentitySet(user?: UserProfile, fallbackId?: string): Set<string> {
   const ids = new Set<string>();
   const candidates = [
@@ -1332,10 +1474,11 @@ function normalizeUserRecord(u: any): UserProfile {
 
 function hydrateLoadedDbObject(data: any): Database {
   data.services = DEFAULT_SERVICES;
-      const envAdminPass = process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH';
-      if (!data.adminMasterKey || data.adminMasterKey === 'ESP_Admin_9988#Secure') {
-        data.adminMasterKey = envAdminPass;
-      }
+  const envAdminPass = String(process.env.ADMIN_MASTER_PASSWORD || '').trim();
+  if (envAdminPass && envAdminPass !== 'SET_YOUR_ADMIN_PASSWORD') {
+    data.adminMasterKeyHash = hashPassword(envAdminPass);
+    delete data.adminMasterKey;
+  }
       if (!data.moments || !Array.isArray(data.moments)) data.moments = DEFAULT_MOMENTS;
       if (!data.chatRooms || !Array.isArray(data.chatRooms)) data.chatRooms = DEFAULT_CHAT_ROOMS;
       if (!data.chatMessages || !Array.isArray(data.chatMessages)) data.chatMessages = DEFAULT_CHAT_MESSAGES;
@@ -1408,10 +1551,15 @@ function loadDatabase(): Database {
     }
   }
 
+  const envAdminPass = String(process.env.ADMIN_MASTER_PASSWORD || '').trim();
+  const initialFounderPass = String(process.env.FOUNDER_INITIAL_PASSWORD || '').trim();
   const initialDb: Database = {
     settings: DEFAULT_SETTINGS,
     services: DEFAULT_SERVICES,
-    adminMasterKey: process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH',
+    adminMasterKeyHash:
+      envAdminPass && envAdminPass !== 'SET_YOUR_ADMIN_PASSWORD'
+        ? hashPassword(envAdminPass)
+        : undefined,
     users: [
       normalizeUserRecord({
         id: 'usr-admin',
@@ -1423,7 +1571,8 @@ function loadDatabase(): Database {
         fullAddress: 'ESP Headquarters, Bihar, India',
         paymentAddress: '8877490845@SPICEPAY',
         payoutUpiId: '8877490845@SPICEPAY',
-        password: 'admin',
+        password: initialFounderPass ? hashPassword(initialFounderPass) : '',
+        profileSetupCompleted: true,
         sponsorId: 'FOUNDER',
         sponsorName: 'ESP SYSTEM FOUNDER',
         chosenServiceCode: 'OES',
@@ -1542,6 +1691,7 @@ function saveDatabase(database: Database) {
       fs.writeFileSync(backupTmp, payload, 'utf-8');
       fs.renameSync(backupTmp, backupFile);
     }
+    scheduleServerCloudSnapshot(database);
   } catch (e) {
     console.error('Failed to write database file atomically', e);
   }
@@ -1876,10 +2026,129 @@ function generateUniqueDefaultUsername(
   return candidate;
 }
 
+function isPasswordHashed(val: unknown): boolean {
+  return typeof val === 'string' && val.startsWith('$scrypt$');
+}
+
+function hashPassword(raw: string): string {
+  const clean = String(raw ?? '').trim();
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(clean, salt, 64).toString('hex');
+  return `$scrypt$${salt}$${derived}`;
+}
+
+function safeTimingEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function hasConfiguredAdminSecret(): boolean {
+  const envKey = String(process.env.ADMIN_MASTER_PASSWORD || '').trim();
+  if (envKey && envKey !== 'SET_YOUR_ADMIN_PASSWORD') return true;
+  if (db.adminMasterKeyHash) return true;
+  if (db.adminMasterKey && db.adminMasterKey.trim()) return true;
+  return false;
+}
+
 function verifyAdmin(pass: string | undefined): boolean {
-  if (!pass) return false;
-  const envKey = process.env.ADMIN_MASTER_PASSWORD || 'RAINAKSH';
-  return pass === envKey || pass === 'RAINAKSH' || pass === db.adminMasterKey;
+  const cleanPass = String(pass ?? '').trim();
+  if (!cleanPass) return false;
+  const envKey = String(process.env.ADMIN_MASTER_PASSWORD || '').trim();
+  if (envKey && envKey !== 'SET_YOUR_ADMIN_PASSWORD' && safeTimingEqual(cleanPass, envKey)) {
+    return true;
+  }
+  if (db.adminMasterKeyHash && isPasswordMatch(db.adminMasterKeyHash, cleanPass)) {
+    return true;
+  }
+  if (db.adminMasterKey && safeTimingEqual(cleanPass, db.adminMasterKey)) {
+    return true;
+  }
+  return false;
+}
+
+function extractAdminToken(req: express.Request): string {
+  return String(
+    req.headers['x-admin-token'] ||
+      req.body?.adminToken ||
+      req.query?.adminToken ||
+      ''
+  ).trim();
+}
+
+function extractAdminPassword(req: express.Request): string {
+  return String(
+    req.headers['x-admin-password'] ||
+      req.body?.adminPassword ||
+      req.query?.adminPassword ||
+      ''
+  ).trim();
+}
+
+function isAdminRequestAuthorized(req: express.Request): boolean {
+  const token = extractAdminToken(req);
+  if (token) {
+    if (Array.isArray(db.terminatedAdminTokens) && db.terminatedAdminTokens.includes(token)) {
+      return false;
+    }
+    if (Array.isArray(db.adminSessions)) {
+      const sess = db.adminSessions.find(s => s.token === token);
+      if (sess) {
+        sess.lastActive = new Date().toISOString();
+        return true;
+      }
+    }
+  }
+  return verifyAdmin(extractAdminPassword(req));
+}
+
+function sanitizeUserForClient(user: UserProfile, currentSessionToken?: string): UserProfile {
+  const {
+    password: _pwd,
+    terminatedTokens: _revoked,
+    ...rest
+  } = user as UserProfile & { passwordHash?: string };
+  delete (rest as any).passwordHash;
+  const activeSessions = Array.isArray(user.activeSessions)
+    ? user.activeSessions.map(s => ({
+        ...s,
+        token: currentSessionToken && s.token === currentSessionToken ? s.token : '',
+        isCurrent: Boolean(currentSessionToken && s.token === currentSessionToken),
+      }))
+    : [];
+  return {
+    ...(rest as UserProfile),
+    maxDevices: MAX_DEVICE_SESSIONS,
+    activeSessions,
+  };
+}
+
+function migratePlaintextPasswords(database: Database): number {
+  let migrated = 0;
+  if (database.adminMasterKey && !database.adminMasterKeyHash) {
+    const cleanAdmin = String(database.adminMasterKey).trim();
+    if (cleanAdmin) {
+      database.adminMasterKeyHash = hashPassword(cleanAdmin);
+      migrated++;
+    }
+    delete database.adminMasterKey;
+  } else if (database.adminMasterKey && database.adminMasterKeyHash) {
+    delete database.adminMasterKey;
+    migrated++;
+  }
+
+  for (const u of database.users || []) {
+    if (u.password && !isPasswordHashed(u.password)) {
+      u.password = hashPassword(String(u.password).trim());
+      migrated++;
+    }
+    if (u.profileSetupCompleted === undefined) {
+      u.profileSetupCompleted = true;
+      migrated++;
+    }
+  }
+  return migrated;
 }
 
 function maskString(val: string, type: 'phone' | 'email' | 'address'): string {
@@ -1970,8 +2239,8 @@ app.get('/api/settings', (_req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
-  const { adminPassword, ...updatedSettings } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { adminPassword: _ap, adminToken: _at, ...updatedSettings } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized: Invalid Admin Security Key' });
   }
   db.settings = { ...db.settings, ...updatedSettings };
@@ -2040,8 +2309,8 @@ app.get('/api/legal-compliance', (_req, res) => {
 });
 
 app.post('/api/services', (req, res) => {
-  const { newService, adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { newService } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized: Invalid Admin Security Key' });
   }
   if (!newService || !newService.code || !newService.name) {
@@ -2074,8 +2343,7 @@ app.post('/api/services', (req, res) => {
 
 app.delete('/api/services/:id', (req, res) => {
   const { id } = req.params;
-  const adminPassword = req.headers['x-admin-password'] as string;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized: Invalid Admin Security Key' });
   }
 
@@ -2210,11 +2478,30 @@ function matchesUserIdentifier(u: UserProfile, rawIdentifier: string): boolean {
 }
 
 function isPasswordMatch(storedPassword: string | undefined, inputPassword: string): boolean {
-  if (!storedPassword) return true;
+  if (!storedPassword) return false;
+  const storedRaw = String(storedPassword);
   const rawInput = String(inputPassword ?? '');
-  if (storedPassword === rawInput) return true;
   const trimmedInput = rawInput.trim();
-  return trimmedInput.length > 0 && storedPassword.trim() === trimmedInput;
+  if (!trimmedInput) return false;
+  if (isPasswordHashed(storedRaw)) {
+    const parts = storedRaw.split('$');
+    if (parts.length !== 4) return false;
+    const salt = parts[2];
+    const expectedHex = parts[3];
+    if (!salt || !expectedHex) return false;
+    const tryCompare = (candidate: string): boolean => {
+      try {
+        const derivedBuf = crypto.scryptSync(candidate, salt, 64);
+        const expectedBuf = Buffer.from(expectedHex, 'hex');
+        if (derivedBuf.length !== expectedBuf.length) return false;
+        return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+      } catch {
+        return false;
+      }
+    };
+    return tryCompare(rawInput) || tryCompare(trimmedInput);
+  }
+  return safeTimingEqual(storedRaw, rawInput) || safeTimingEqual(storedRaw.trim(), trimmedInput);
 }
 
 function createSessionForUser(
@@ -2668,6 +2955,12 @@ app.post('/api/auth/register', (req, res) => {
       ? prefRoom
       : generateUniqueRoomId(cleanFullName, db.users, db.customVoiceRooms || []);
 
+    const rawPassword = String(password || '').trim() || crypto.randomBytes(12).toString('hex');
+    if (rawPassword.length < 4) {
+      return res.status(400).json({ success: false, message: 'कृपया कम से कम 4 अक्षरों का सुरक्षित पासवर्ड चुनें।' });
+    }
+    const hashedPassword = hashPassword(rawPassword);
+
     // Gamer accounts are instant active! Business accounts are pending until admin approval.
     const newUser: UserProfile = {
       id: `usr-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -2680,7 +2973,8 @@ app.post('/api/auth/register', (req, res) => {
       fullAddress: fullAddress || '',
       paymentAddress: paymentAddress ? paymentAddress.trim() : '',
       payoutUpiId: paymentAddress ? paymentAddress.trim() : '',
-      password: String(password || '123456').trim(),
+      password: hashedPassword,
+      profileSetupCompleted: false,
       sponsorId: resolvedSponsorId,
       sponsorName: resolvedSponsorName,
       chosenServiceCode: serviceObj.code,
@@ -2792,20 +3086,14 @@ app.post('/api/auth/register', (req, res) => {
     });
 
     saveDatabase(db);
-    scheduleUserFirestoreSync(db, newUser.userId);
+    scheduleUserFirestoreSync(db, newUser.userId, rawPassword);
 
     res.json({
       success: true,
       message: isGamer
         ? '🎮 आपका फ्री गेमिंग अकाउंट तुरंत सक्रिय (Active) हो गया है!'
         : 'Registration submitted successfully! Your account is pending admin approval.',
-      user: {
-        ...newUser,
-        activeSessions: newUser.activeSessions?.map(s => ({
-          ...s,
-          isCurrent: s.token === sessionToken,
-        })),
-      },
+      user: sanitizeUserForClient(newUser, sessionToken),
       sessionToken,
     });
   } catch (error: any) {
@@ -2888,22 +3176,19 @@ app.post('/api/auth/login', (req, res) => {
     });
   }
 
+  const rawPass = String(password).trim();
+  if (!isPasswordHashed(user.password)) {
+    user.password = hashPassword(rawPass);
+  }
   const sessionToken = sessionRes.sessionToken!;
   user.lastLogin = new Date().toISOString();
   user.isOnline = true;
   saveDatabase(db);
-  scheduleUserFirestoreSync(db, user.userId);
+  scheduleUserFirestoreSync(db, user.userId, rawPass);
 
   res.json({
     success: true,
-    user: {
-      ...user,
-      maxDevices: MAX_DEVICE_SESSIONS,
-      activeSessions: user.activeSessions?.map(s => ({
-        ...s,
-        isCurrent: s.token === sessionToken,
-      })),
-    },
+    user: sanitizeUserForClient(user, sessionToken),
     sessionToken,
   });
 });
@@ -2925,14 +3210,28 @@ app.post('/api/auth/restore-account', (req, res) => {
         req.body?.forceCloudMerge &&
           req.body?.updatePasswordFromVault &&
           backupUser.vaultKey &&
-          backupUser.password &&
-          String(backupUser.password).trim() === String(password || '').trim()
+          password &&
+          String(password).trim().length >= 3
       );
-      if (password !== undefined && !isTrustedVaultPasswordUpdate && !isPasswordMatch(existing.password, String(password))) {
+      const hasMatchingActiveSession = Boolean(
+        preferredToken &&
+          Array.isArray(existing.activeSessions) &&
+          existing.activeSessions.some(s => s.token === preferredToken) &&
+          !(Array.isArray(existing.terminatedTokens) && existing.terminatedTokens.includes(preferredToken))
+      );
+      const hasPasswordProof =
+        password !== undefined && isPasswordMatch(existing.password, String(password));
+
+      if (
+        !hasPasswordProof &&
+        !hasMatchingActiveSession &&
+        !isTrustedVaultPasswordUpdate &&
+        !isAdminRequestAuthorized(req)
+      ) {
         return res.status(401).json({
           success: false,
           code: 'PASSWORD_MISMATCH',
-          message: 'पासवर्ड मेल नहीं खा रहा (Password mismatch)। कृपया सही पासवर्ड दर्ज करें।',
+          message: 'सत्र या पासवर्ड सत्यापित नहीं हुआ। कृपया पासवर्ड से लॉगिन करें।',
         });
       }
       if (preferredToken && Array.isArray(existing.terminatedTokens) && existing.terminatedTokens.includes(preferredToken)) {
@@ -3011,8 +3310,9 @@ app.post('/api/auth/restore-account', (req, res) => {
           if (Array.isArray(backupUser.activeRelationships) && backupUser.activeRelationships.length > 0) {
             existing.activeRelationships = backupUser.activeRelationships;
           }
-          if (isTrustedVaultPasswordUpdate || (req.body?.updatePasswordFromVault && backupUser.password)) {
-            existing.password = String(backupUser.password).trim();
+          const rawVaultPass = String(password || backupUser.password || '').trim();
+          if ((isTrustedVaultPasswordUpdate || req.body?.updatePasswordFromVault) && rawVaultPass && !isPasswordHashed(rawVaultPass)) {
+            existing.password = hashPassword(rawVaultPass);
           }
           if (backupUser.lastDailySpin !== undefined) existing.lastDailySpin = String(backupUser.lastDailySpin || '');
           if (typeof backupUser.totalGamesPlayed === 'number') existing.totalGamesPlayed = Math.max(existing.totalGamesPlayed || 0, backupUser.totalGamesPlayed);
@@ -3099,19 +3399,14 @@ app.post('/api/auth/restore-account', (req, res) => {
       }
       const sessionToken = sessionRes.sessionToken!;
       existing.lastLogin = new Date().toISOString();
+      const rawSyncPass =
+        password && !isPasswordHashed(String(password)) ? String(password).trim() : undefined;
       saveDatabase(db);
-      scheduleUserFirestoreSync(db, existing.userId);
+      scheduleUserFirestoreSync(db, existing.userId, rawSyncPass);
       return res.json({
         success: true,
         restored: false,
-        user: {
-          ...existing,
-          maxDevices: MAX_DEVICE_SESSIONS,
-          activeSessions: existing.activeSessions?.map(s => ({
-            ...s,
-            isCurrent: s.token === sessionToken,
-          })),
-        },
+        user: sanitizeUserForClient(existing, sessionToken),
         sessionToken,
       });
     }
@@ -3120,6 +3415,12 @@ app.post('/api/auth/restore-account', (req, res) => {
     const safeNewUserId = isAnyIdTaken(String(backupUser.userId).trim())
       ? generateUniqueUserId(String(backupUser.fullName || 'ESP Member').trim(), backupUser.chosenServiceCode || 'EMO')
       : String(backupUser.userId).trim();
+    const rawRestoredPass = String(password || backupUser.password || '').trim();
+    const storedRestoredPass = rawRestoredPass
+      ? isPasswordHashed(rawRestoredPass)
+        ? rawRestoredPass
+        : hashPassword(rawRestoredPass)
+      : '';
     const restored = normalizeUserRecord({
       ...backupUser,
       id: backupUser.id || `usr-${Date.now()}-restored`,
@@ -3127,7 +3428,7 @@ app.post('/api/auth/restore-account', (req, res) => {
       fullName: String(backupUser.fullName || 'ESP Member').trim(),
       phone: normalizePhoneDigits(backupUser.phone || '') || String(backupUser.phone || '').trim(),
       email: String(backupUser.email || '').trim().toLowerCase(),
-      password: String(backupUser.password || password || '123456').trim(),
+      password: storedRestoredPass,
       activeSessions: [],
       terminatedTokens: Array.isArray(backupUser.terminatedTokens) ? backupUser.terminatedTokens : [],
       lastLogin: new Date().toISOString(),
@@ -3159,19 +3460,16 @@ app.post('/api/auth/restore-account', (req, res) => {
     ensurePersonalRoomForUser(db, restored);
     ensureUniqueIdentityIntegrity(db);
     saveDatabase(db);
-    scheduleUserFirestoreSync(db, restored.userId);
+    scheduleUserFirestoreSync(
+      db,
+      restored.userId,
+      rawRestoredPass && !isPasswordHashed(rawRestoredPass) ? rawRestoredPass : undefined
+    );
 
     res.json({
       success: true,
       restored: true,
-      user: {
-        ...restored,
-        maxDevices: MAX_DEVICE_SESSIONS,
-        activeSessions: restored.activeSessions?.map(s => ({
-          ...s,
-          isCurrent: s.token === sessionToken,
-        })),
-      },
+      user: sanitizeUserForClient(restored, sessionToken),
       sessionToken,
     });
   } catch (err: any) {
@@ -3226,9 +3524,7 @@ app.post('/api/user/:userId/workspace-state', (req, res) => {
   const { userId } = req.params;
   const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase());
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   const { lastTab, lastGamingSubTab, lastDashboardTab, lastRoomAddress } = req.body || {};
   user.workspaceState = {
@@ -3252,7 +3548,68 @@ app.post('/api/user/:userId/workspace-state', (req, res) => {
   return res.json({ success: true, workspaceState: user.workspaceState });
 });
 
+// 5.0.0c2 Record Weekly Popup Shown Once Per IST Day (Cross-Device & Firestore Synced)
+app.post('/api/user/:userId/weekly-popup-seen', (req, res) => {
+  const { userId } = req.params;
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
+
+  const today = String(req.body?.date || getTodayDateString()).trim().slice(0, 32) || getTodayDateString();
+  user.lastWeeklyPopupDate = today;
+  (user as any).updatedAt = new Date().toISOString();
+  saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
+  const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
+  return res.json({
+    success: true,
+    lastWeeklyPopupDate: user.lastWeeklyPopupDate,
+    user: sanitizeUserForClient(user, sessionToken),
+  });
+});
+
 // 5.0.0d Multi-Device Admin Panel Auth & Device Session Controls (Max 4 Admin Devices)
+app.get('/api/admin/auth/status', (_req, res) => {
+  res.json({
+    success: true,
+    needsSetup: !hasConfiguredAdminSecret(),
+    maxDevices: MAX_DEVICE_SESSIONS,
+  });
+});
+
+app.post('/api/admin/auth/bootstrap', (req, res) => {
+  if (hasConfiguredAdminSecret()) {
+    return res.status(409).json({
+      success: false,
+      message: 'Admin पासवर्ड पहले ही सेट किया जा चुका है। कृपया लॉगिन करें।',
+    });
+  }
+  const { newPassword, deviceId } = req.body || {};
+  const cleanPass = String(newPassword || '').trim();
+  if (cleanPass.length < 6) {
+    return res.status(400).json({
+      success: false,
+      message: 'कृपया कम से कम 6 अक्षरों का सुरक्षित Admin Password सेट करें।',
+    });
+  }
+  db.adminMasterKeyHash = hashPassword(cleanPass);
+  delete db.adminMasterKey;
+  const result = createAdminSession(req, {
+    deviceId: deviceId || req.body?.deviceInfo?.deviceId,
+    replaceOldestDevice: false,
+  });
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    adminToken: result.adminToken,
+    maxDevices: MAX_DEVICE_SESSIONS,
+    activeSessions: (db.adminSessions || []).map(s => ({
+      ...s,
+      token: undefined,
+      isCurrent: s.token === result.adminToken,
+    })),
+  });
+});
+
 app.post('/api/admin/auth/login', (req, res) => {
   const { adminPassword, deviceId, replaceSessionId, replaceOldestDevice } = req.body || {};
   if (!verifyAdmin(adminPassword)) {
@@ -3362,10 +3719,8 @@ app.get('/api/admin/auth/verify', (req, res) => {
 });
 
 app.get('/api/admin/sessions', (req, res) => {
-  const adminPassword = String(req.headers['x-admin-password'] || req.query.adminPassword || '').trim();
   const adminToken = String(req.headers['x-admin-token'] || req.query.adminToken || '').trim();
-  const hasValidToken = Boolean(adminToken && (db.adminSessions || []).some(s => s.token === adminToken));
-  if (!verifyAdmin(adminPassword) && !hasValidToken) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
 
@@ -3397,10 +3752,9 @@ app.get('/api/admin/sessions', (req, res) => {
 });
 
 app.post('/api/admin/sessions/terminate', (req, res) => {
-  const { adminPassword, sessionId, terminateAllOthers, currentAdminToken } = req.body || {};
+  const { sessionId, terminateAllOthers, currentAdminToken } = req.body || {};
   const headerToken = String(req.headers['x-admin-token'] || currentAdminToken || '').trim();
-  const hasValidToken = Boolean(headerToken && (db.adminSessions || []).some(s => s.token === headerToken));
-  if (!verifyAdmin(adminPassword) && !hasValidToken) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
 
@@ -3437,8 +3791,8 @@ app.post('/api/admin/sessions/terminate', (req, res) => {
 
 app.post('/api/admin/user/:userId/terminate-session', (req, res) => {
   const { userId } = req.params;
-  const { adminPassword, sessionId, terminateAll } = req.body || {};
-  if (!verifyAdmin(adminPassword)) {
+  const { sessionId, terminateAll } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
@@ -3564,7 +3918,8 @@ app.post('/api/auth/forget-password', (req, res) => {
     });
   }
 
-  verifiedUser.password = String(newPassword).trim();
+  const rawResetPass = String(newPassword).trim();
+  verifiedUser.password = hashPassword(rawResetPass);
   if (!verifiedUser.editHistory) verifiedUser.editHistory = [];
   verifiedUser.editHistory.unshift({
     date: new Date().toISOString(),
@@ -3573,7 +3928,7 @@ app.post('/api/auth/forget-password', (req, res) => {
     newValue: '******** (Reset via Forget Password)',
   });
   saveDatabase(db);
-  scheduleUserFirestoreSync(db, verifiedUser.userId);
+  scheduleUserFirestoreSync(db, verifiedUser.userId, rawResetPass);
 
   res.json({
     success: true,
@@ -3643,25 +3998,16 @@ app.get('/api/auth/verify-session', (req, res) => {
     success: true,
     valid: true,
     sessionToken: sessionToken || undefined,
-    user: {
-      ...user,
-      maxDevices: MAX_DEVICE_SESSIONS,
-      activeSessions: user.activeSessions.map(s => ({
-        ...s,
-        isCurrent: s.token === sessionToken,
-      })),
-    },
+    user: sanitizeUserForClient(user, sessionToken),
   });
 });
 
 // 6. User Dashboard Data with Multi-Device Session Tracking
 app.get('/api/user/:userId', (req, res) => {
   const { userId } = req.params;
-  const sessionToken = req.headers['x-session-token'] as string;
+  const sessionToken = String(req.headers['x-session-token'] || '').trim();
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase());
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   if (!user.activeSessions) user.activeSessions = [];
 
@@ -3673,13 +4019,7 @@ app.get('/api/user/:userId', (req, res) => {
     }
   }
 
-  const userToSend = {
-    ...user,
-    activeSessions: user.activeSessions.map(s => ({
-      ...s,
-      isCurrent: s.token === sessionToken,
-    })),
-  };
+  const userToSend = sanitizeUserForClient(user, sessionToken);
 
   const userReferrals = db.referrals.filter(r => r.sponsorUserId.toLowerCase() === userId.toLowerCase());
   const userTransactions = db.transactions
@@ -3711,9 +4051,7 @@ app.post('/api/user/:userId/terminate-session', (req, res) => {
   const { sessionId, terminateAllOthers, currentSessionToken } = req.body;
 
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase());
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   if (!user.activeSessions) user.activeSessions = [];
   if (!Array.isArray(user.terminatedTokens)) user.terminatedTokens = [];
@@ -3755,9 +4093,7 @@ app.post('/api/user/:userId/terminate-session', (req, res) => {
 app.put('/api/user/:userId', (req, res) => {
   const { userId } = req.params;
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase());
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   // Strictly reject any mutation to immutable personal identity fields
   const reqBody = req.body || {};
@@ -3799,7 +4135,9 @@ app.put('/api/user/:userId', (req, res) => {
     payoutUpiId, 
     password, 
     privacySettings,
-    accountType
+    accountType,
+    profileSetupCompleted,
+    lastWeeklyPopupDate,
   } = req.body;
 
   if (username !== undefined) {
@@ -3982,14 +4320,16 @@ app.put('/api/user/:userId', (req, res) => {
     user.payoutUpiId = payoutUpiId;
   }
 
-  if (password) {
+  let rawChangedPassword: string | undefined;
+  if (password && String(password).trim() && !isPasswordHashed(password)) {
+    rawChangedPassword = String(password).trim();
     user.editHistory.push({
       date: now,
       field: 'password',
       oldValue: '******',
       newValue: '******',
     });
-    user.password = password;
+    user.password = hashPassword(rawChangedPassword);
   }
 
   if (privacySettings) {
@@ -4012,20 +4352,22 @@ app.put('/api/user/:userId', (req, res) => {
     user.accountType = accountType;
   }
 
-  if (fullName !== undefined || bio !== undefined || avatar !== undefined || coverPhoto !== undefined || username !== undefined || accountType !== undefined) {
+  if (profileSetupCompleted !== undefined) {
+    user.profileSetupCompleted = Boolean(profileSetupCompleted);
+  }
+  if (lastWeeklyPopupDate !== undefined && String(lastWeeklyPopupDate).trim()) {
+    user.lastWeeklyPopupDate = String(lastWeeklyPopupDate).trim().slice(0, 32);
+  }
+
+  if (fullName !== undefined || bio !== undefined || avatar !== undefined || coverPhoto !== undefined || username !== undefined || accountType !== undefined || profileSetupCompleted !== undefined) {
     incrementUserTaskProgress(user, 'profile_completed', 1);
   }
 
-  const sessionToken = req.headers['x-session-token'] as string;
+  (user as any).updatedAt = now;
+  const sessionToken = String(req.headers['x-session-token'] || '').trim();
   saveDatabase(db);
-  scheduleUserFirestoreSync(db, user.userId);
-  const userToSend = {
-    ...user,
-    activeSessions: user.activeSessions?.map(s => ({
-      ...s,
-      isCurrent: s.token === sessionToken,
-    })),
-  };
+  scheduleUserFirestoreSync(db, user.userId, rawChangedPassword);
+  const userToSend = sanitizeUserForClient(user, sessionToken);
   res.json({ success: true, message: 'Profile details updated successfully', user: userToSend });
 });
 
@@ -4035,9 +4377,7 @@ app.post('/api/user/:userId/withdraw', (req, res) => {
   const { amount, payoutAddress } = req.body;
 
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase());
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   if (user.isFrozen) {
     return res.status(403).json({
@@ -4143,8 +4483,7 @@ app.post('/api/chat', (req, res) => {
 
 // 10. Admin Endpoints with Approval & Rejection System
 app.get('/api/admin/overview', (req, res) => {
-  const adminPassword = req.headers['x-admin-password'] as string;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Invalid Admin Security Key' });
   }
 
@@ -4175,7 +4514,7 @@ app.get('/api/admin/overview', (req, res) => {
       totalReferrals: db.referrals.length,
       activeServicesCount: db.services.filter(s => s.active).length,
     },
-    users: db.users.slice().reverse(),
+    users: db.users.slice().reverse().map(u => sanitizeUserForClient(u)),
     payouts: db.payouts.slice().reverse(),
     coinRecharges: (db.coinRecharges || []).slice(),
     contactMessages: (db.contactMessages || []).slice(),
@@ -4191,8 +4530,7 @@ app.get('/api/admin/overview', (req, res) => {
 
 // 10b. Import & Merge Cross-Origin Registrations (playesp.github.io / Firestore / Local Backup) cleanly without deleting or duplicating IDs
 app.post('/api/admin/import-cloud-users', (req, res) => {
-  const adminPassword = (req.body?.adminPassword || req.headers['x-admin-password']) as string;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Invalid Admin Security Key' });
   }
 
@@ -4233,7 +4571,12 @@ app.post('/api/admin/import-cloud-users', (req, res) => {
       fillIfMissing('fullAddress', 300);
       fillIfMissing('paymentAddress', 120);
       fillIfMissing('payoutUpiId', 120);
-      fillIfMissing('password', 128);
+      if (typeof raw.password === 'string' && raw.password.trim() && !existingUser.password) {
+        existingUser.password = isPasswordHashed(raw.password.trim())
+          ? raw.password.trim()
+          : hashPassword(raw.password.trim());
+        touched = true;
+      }
       fillIfMissing('swiAppLink', 300);
       fillIfMissing('swiAppNote', 300);
 
@@ -4399,7 +4742,12 @@ app.post('/api/admin/import-cloud-users', (req, res) => {
       fullAddress: String(raw.fullAddress || ''),
       paymentAddress: String(raw.paymentAddress || ''),
       payoutUpiId: String(raw.payoutUpiId || raw.paymentAddress || ''),
-      password: String(raw.password || '123456'),
+      password: (() => {
+        const rp = String(raw.password || '').trim();
+        if (!rp) return hashPassword(crypto.randomBytes(12).toString('hex'));
+        return isPasswordHashed(rp) ? rp : hashPassword(rp);
+      })(),
+      profileSetupCompleted: typeof raw.profileSetupCompleted === 'boolean' ? raw.profileSetupCompleted : true,
       sponsorId: resolvedSponsorId,
       sponsorName: resolvedSponsorName,
       chosenServiceCode: serviceObj.code,
@@ -4560,8 +4908,7 @@ app.post('/api/admin/import-cloud-users', (req, res) => {
 });
 
 app.get('/api/admin/user/:userId/full-audit', (req, res) => {
-  const adminPassword = req.headers['x-admin-password'] as string;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -4595,8 +4942,8 @@ app.get('/api/admin/user/:userId/full-audit', (req, res) => {
 // Admin Approve or Reject User
 app.post('/api/admin/users/:userId/status', (req, res) => {
   const { userId } = req.params;
-  const { status, adminPassword, rejectionReason } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { status, rejectionReason } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -4744,8 +5091,8 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
 // Admin Share Special 3.3% Recharge App Link (SWI ₹300 Plan & Verified SWI Users)
 app.post('/api/admin/users/:userId/share-swi-app', (req, res) => {
   const { userId } = req.params;
-  const { swiAppLink, swiAppNote, adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { swiAppLink, swiAppNote } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized: Invalid Admin Security Key' });
   }
   if (!swiAppLink || !String(swiAppLink).trim()) {
@@ -4788,8 +5135,8 @@ app.post('/api/users/upgrade-plan', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase());
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const srv = db.services.find(s => s.code === String(targetServiceCode).toUpperCase()) || db.services[0];
@@ -4853,8 +5200,7 @@ app.post('/api/users/upgrade-plan', (req, res) => {
 });
 
 app.get('/api/admin/upgrades', (req, res) => {
-  const adminPassword = String(req.query.adminPassword || '');
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
   res.json({ success: true, upgrades: db.planUpgrades || [] });
@@ -4862,8 +5208,8 @@ app.get('/api/admin/upgrades', (req, res) => {
 
 app.post('/api/admin/upgrades/:upgradeId/status', (req, res) => {
   const { upgradeId } = req.params;
-  const { status, adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { status } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -4975,8 +5321,8 @@ app.post('/api/admin/upgrades/:upgradeId/status', (req, res) => {
 
 app.post('/api/admin/payouts/:payoutId/approve', (req, res) => {
   const { payoutId } = req.params;
-  const { transactionRef, adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { transactionRef } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -5025,8 +5371,8 @@ app.post('/api/admin/payouts/:payoutId/approve', (req, res) => {
 
 app.post('/api/admin/payouts/:payoutId/reject', (req, res) => {
   const { payoutId } = req.params;
-  const { reason, adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { reason } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -5147,7 +5493,6 @@ app.delete('/api/moments/:id', (req, res) => {
     const reqUserId = String(
       req.body?.userId || req.query?.userId || req.headers['x-user-id'] || ''
     ).trim();
-    const adminPassword = req.headers['x-admin-password'] as string | undefined;
 
     if (!db.moments) db.moments = [];
     const idx = db.moments.findIndex(m => m.id === id);
@@ -5173,7 +5518,7 @@ app.delete('/api/moments/:id', (req, res) => {
               (reqUser.id && target.userId?.toLowerCase() === reqUser.id.toLowerCase()))))
     );
     const isAdminAuthorized =
-      (adminPassword && verifyAdmin(adminPassword)) ||
+      isAdminRequestAuthorized(req) ||
       reqUser?.role === 'admin' ||
       reqUser?.userId === 'usr-admin';
 
@@ -5384,8 +5729,7 @@ app.post('/api/chat/contacts', (req, res) => {
 // 11. ADMIN USER AUDIT HISTORY & FORM REVIEW
 // ==========================================
 app.post('/api/admin/user-audits', (req, res) => {
-  const { adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -5426,8 +5770,8 @@ app.post('/api/admin/user-audits', (req, res) => {
 app.post('/api/game/play', (req, res) => {
   const { userId, gameName, betAmount, choice } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
   if (user.isFrozen) {
     return res.status(403).json({
@@ -5605,8 +5949,8 @@ app.post('/api/game/play', (req, res) => {
 app.post('/api/game/recharge', (req, res) => {
   const { userId, packId, coins, bonusCoins, amount, paymentUtr, paymentScreenshot } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const utr = String(paymentUtr || '').replace(/\s+/g, '').toUpperCase();
@@ -5721,8 +6065,7 @@ app.get('/api/game/user-recharges/:userId', (req, res) => {
 
 // Admin: Get all Coin Recharge Orders
 app.post('/api/admin/coin-recharges', (req, res) => {
-  const { adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized Admin' });
   }
   res.json({
@@ -5733,8 +6076,7 @@ app.post('/api/admin/coin-recharges', (req, res) => {
 
 // Admin: Approve Coin Recharge Order and Credit Coins to User
 app.post('/api/admin/coin-recharges/:id/approve', (req, res) => {
-  const { adminPassword } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized Admin' });
   }
 
@@ -5797,8 +6139,8 @@ app.post('/api/admin/coin-recharges/:id/approve', (req, res) => {
 
 // Admin: Reject Coin Recharge Order
 app.post('/api/admin/coin-recharges/:id/reject', (req, res) => {
-  const { adminPassword, reason } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { reason } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized Admin' });
   }
 
@@ -5845,8 +6187,8 @@ app.post('/api/game/convert', (_req, res) => {
 app.post('/api/game/claim-win', (req, res) => {
   const { userId, gameName, winAmount } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const wager = db.activeGameWagers?.[user.userId];
@@ -5911,8 +6253,8 @@ app.post('/api/game/claim-win', (req, res) => {
 app.post('/api/game/daily-lucky-spin', (req, res) => {
   const { userId } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const now = Date.now();
@@ -6110,8 +6452,8 @@ app.get('/api/game/daily-hub/:userId', (req, res) => {
 app.post('/api/game/daily-checkin', (req, res) => {
   const { userId, useShield } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const today = getTodayDateString();
@@ -6191,8 +6533,8 @@ app.post('/api/game/daily-checkin', (req, res) => {
 app.post('/api/game/daily-quiz', (req, res) => {
   const { userId, selectedIndex } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const today = getTodayDateString();
@@ -6261,8 +6603,8 @@ app.post('/api/game/daily-quiz', (req, res) => {
 app.post('/api/game/skill-play', (req, res) => {
   const { userId, gameName, outcome, score } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
   if (user.isFrozen) {
     return res.status(403).json({
@@ -6371,8 +6713,8 @@ app.post('/api/game/skill-play', (req, res) => {
 app.post('/api/game/buy-booster', (req, res) => {
   const { userId, boosterId } = req.body;
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const booster = COIN_UTILITY_BOOSTERS.find(b => b.id === boosterId);
@@ -6459,17 +6801,8 @@ app.post('/api/game/send-gift', (req, res) => {
       u.userId.toLowerCase() === String(senderId || '').trim().toLowerCase() ||
       u.id.toLowerCase() === String(senderId || '').trim().toLowerCase()
   );
-  if (!sender) {
-    return res.status(404).json({ success: false, message: 'Sender not found' });
-  }
-
-  const sessionCheck = verifyOptionalCallerSession(req, sender);
-  if (!sessionCheck.ok) {
-    return res.status(sessionCheck.status).json({
-      success: false,
-      code: sessionCheck.code,
-      message: sessionCheck.message,
-    });
+  if (!requireUserSession(req, res, sender)) {
+    return;
   }
 
   if (sender.isFrozen) {
@@ -9288,13 +9621,16 @@ app.get('/api/users/search', (req, res) => {
 app.post('/api/friends/toggle', (req, res) => {
   const { userId, targetUserId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) {
+    return;
+  }
   const target = db.users.find(
     u =>
       u.userId === targetUserId ||
       u.id === targetUserId ||
       (normalizeUsername(targetUserId) && normalizeUsername(u.username) === normalizeUsername(targetUserId))
   );
-  if (!user || !target) {
+  if (!target) {
     return res.status(404).json({ success: false, message: 'User or target player not found' });
   }
   if (user.userId === target.userId) {
@@ -9503,6 +9839,9 @@ app.get('/api/friends/hub/:userId', (req, res) => {
 app.post('/api/friends/request', (req, res) => {
   const { fromUserId, targetUserId } = req.body || {};
   const sender = db.users.find(u => u.userId.toLowerCase() === String(fromUserId || '').toLowerCase() || u.id === fromUserId);
+  if (!requireUserSession(req, res, sender)) {
+    return;
+  }
   const cleanHandle = normalizeUsername(targetUserId);
   const target = db.users.find(
     u =>
@@ -9510,7 +9849,7 @@ app.post('/api/friends/request', (req, res) => {
       u.id === targetUserId ||
       (cleanHandle && normalizeUsername(u.username) === cleanHandle)
   );
-  if (!sender || !target) {
+  if (!target) {
     return res.status(404).json({ success: false, message: 'खिलाड़ी नहीं मिला।' });
   }
   if (sender.userId === target.userId) {
@@ -9580,7 +9919,9 @@ app.post('/api/friends/request', (req, res) => {
 app.post('/api/friends/respond', (req, res) => {
   const { userId, requestId, action } = req.body || {};
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId || '').toLowerCase() || u.id === userId);
-  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
+  }
   if (!Array.isArray(db.friendRequests)) db.friendRequests = [];
 
   const reqRec = db.friendRequests.find(r => r.id === requestId && r.toUserId === user.userId);
@@ -9624,7 +9965,9 @@ app.post('/api/friends/respond', (req, res) => {
 app.post('/api/friends/groups/create', (req, res) => {
   const { userId, name, description, memberIds } = req.body || {};
   const creator = db.users.find(u => u.userId.toLowerCase() === String(userId || '').toLowerCase() || u.id === userId);
-  if (!creator) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, creator)) {
+    return;
+  }
   if (!name || !String(name).trim()) {
     return res.status(400).json({ success: false, message: 'कृपया ग्रुप का नाम लिखें।' });
   }
@@ -9823,8 +10166,8 @@ app.get('/api/community/player-profile/:userId', (req, res) => {
 // ======================== ADMIN VIP NUMERIC ROOM ID SETUP SYSTEM ========================
 
 app.post('/api/admin/vip-rooms/check', (req, res) => {
-  const { adminPassword, roomNumber, excludeUserId } = req.body || {};
-  if (!verifyAdmin(adminPassword)) {
+  const { roomNumber, excludeUserId } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   const rooms = getOrCreateRooms(db);
@@ -9865,8 +10208,8 @@ app.post('/api/admin/vip-rooms/check', (req, res) => {
 });
 
 app.post('/api/admin/vip-rooms/assign', (req, res) => {
-  const { adminPassword, targetUserId, roomNumber, isVipRoom = true, vipRoomLabel = '' } = req.body || {};
-  if (!verifyAdmin(adminPassword)) {
+  const { targetUserId, roomNumber, isVipRoom = true, vipRoomLabel = '' } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   const user = db.users.find(
@@ -9939,8 +10282,7 @@ app.post('/api/admin/vip-rooms/assign', (req, res) => {
 });
 
 app.post('/api/admin/vip-rooms/reset', (req, res) => {
-  const { adminPassword } = req.body || {};
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   return res.status(403).json({
@@ -10014,8 +10356,7 @@ app.get('/api/complaints/user/:userId', (req, res) => {
 });
 
 app.get('/api/admin/complaints', (req, res) => {
-  const pass = req.query.adminPassword as string;
-  if (!verifyAdmin(pass)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
   const statusFilter = req.query.status as string;
@@ -10028,8 +10369,8 @@ app.get('/api/admin/complaints', (req, res) => {
 
 app.post('/api/admin/complaints/:id/respond', (req, res) => {
   const { id } = req.params;
-  const { adminPassword, response, status, refundCoins } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { response, status, refundCoins } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -10087,8 +10428,8 @@ app.post('/api/game/record-play', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const today = getTodayDateString();
@@ -10283,8 +10624,7 @@ app.get('/api/user/:userId/session-history', (req, res) => {
 });
 
 app.get('/api/admin/users/activity-overview', (req, res) => {
-  const pass = req.query.adminPassword as string;
-  if (!verifyAdmin(pass)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -10314,8 +10654,8 @@ app.post('/api/user/:userId/server-state', (req, res) => {
   const { roomTheme, voiceEffect } = req.body;
 
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   if (roomTheme) {
@@ -10338,8 +10678,8 @@ app.get('/api/home-slider-photos', (_req, res) => {
 });
 
 app.post('/api/admin/home-slider-photos', (req, res) => {
-  const { adminPassword, photos } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { photos } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -10395,8 +10735,7 @@ app.post('/api/contact/messages', (req, res) => {
 });
 
 app.get('/api/admin/contact-messages', (req, res) => {
-  const pass = req.query.adminPassword as string;
-  if (!verifyAdmin(pass)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
   res.json({ success: true, messages: db.contactMessages || [] });
@@ -10404,8 +10743,8 @@ app.get('/api/admin/contact-messages', (req, res) => {
 
 app.post('/api/admin/contact-messages/:id/reply', (req, res) => {
   const { id } = req.params;
-  const { adminPassword, adminReply, status } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { adminReply, status } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -10452,7 +10791,7 @@ app.put('/api/admin/user/:userId/edit-details', (req, res) => {
     chosenServiceName,
     joiningFee,
   } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -10562,7 +10901,10 @@ app.put('/api/admin/user/:userId/edit-details', (req, res) => {
   } else if (payoutUpiId !== undefined) {
     user.payoutUpiId = String(payoutUpiId).trim();
   }
-  if (password && String(password).trim().length >= 3) user.password = String(password).trim();
+  const rawNewAdminSetPass = password && String(password).trim().length >= 3 ? String(password).trim() : '';
+  if (rawNewAdminSetPass) {
+    user.password = hashPassword(rawNewAdminSetPass);
+  }
   if (balance !== undefined && !isNaN(Number(balance))) user.balance = Math.max(0, Number(balance));
   let createdCoinTx: CoinTransactionRecord | null = null;
   if (coins !== undefined && !isNaN(Number(coins))) {
@@ -10638,11 +10980,11 @@ app.put('/api/admin/user/:userId/edit-details', (req, res) => {
   (user as any).updatedAt = now;
 
   saveDatabase(db);
-  scheduleUserFirestoreSync(db, user.userId);
+  scheduleUserFirestoreSync(db, user.userId, rawNewAdminSetPass || undefined);
   res.json({
     success: true,
     message: 'यूजर प्रोफाइल व कंट्रोल विवरण सफलतापूर्वक अपडेट हो गए!',
-    user,
+    user: sanitizeUserForClient(user),
     coinTransaction: createdCoinTx,
   });
 });
@@ -10655,8 +10997,8 @@ app.post('/api/user/:userId/avatar', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const oldValue = user.avatar ? 'Old Photo' : 'Default';
@@ -10737,8 +11079,8 @@ app.post('/api/gift-cards/redeem', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const catalogItem = GIFT_CARD_CATALOG.find(v => v.id === targetId);
@@ -10809,13 +11151,12 @@ app.post('/api/gift-cards/redeem', (req, res) => {
 
 app.get('/api/gift-cards/redemptions', (req, res) => {
   const userId = req.query.userId as string | undefined;
-  const adminPassword = req.query.adminPassword as string | undefined;
 
-  if (adminPassword && verifyAdmin(adminPassword)) {
+  if (isAdminRequestAuthorized(req)) {
     return res.json({ success: true, redemptions: db.giftCardRedemptions || [] });
   }
   if (!userId) {
-    return res.status(400).json({ success: false, message: 'userId or adminPassword is required' });
+    return res.status(400).json({ success: false, message: 'userId or admin authorization is required' });
   }
 
   const list = (db.giftCardRedemptions || []).filter(r => r.userId.toLowerCase() === userId.toLowerCase());
@@ -10824,8 +11165,8 @@ app.get('/api/gift-cards/redemptions', (req, res) => {
 
 app.post('/api/admin/gift-cards/:id/fulfill', (req, res) => {
   const { id } = req.params;
-  const { adminPassword, status, voucherCode, voucherPin, rejectionReason } = req.body;
-  if (!verifyAdmin(adminPassword)) {
+  const { status, voucherCode, voucherPin, rejectionReason } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized' });
   }
 
@@ -11796,8 +12137,8 @@ app.post('/api/events/claim', (req, res) => {
 
 // E. Admin Panel Direct User Coin Grant / Adjust by User ID or @username
 app.post('/api/admin/users/adjust-coins', (req, res) => {
-  const { adminPassword, userIdentifier, amount, mode, reason } = req.body || {};
-  if (!verifyAdmin(adminPassword)) {
+  const { userIdentifier, amount, mode, reason } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   const rawId = String(userIdentifier || '').trim();
@@ -11856,8 +12197,7 @@ app.post('/api/admin/users/adjust-coins', (req, res) => {
 
 // E2. Admin Live 12 AM IST Clock & Weekly Rewards Monitor
 app.get('/api/admin/time-weekly-stats', (req, res) => {
-  const adminPassword = (req.headers['x-admin-password'] as string) || (req.query.adminPassword as string) || '';
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   const today = getTodayDateString();
@@ -11885,9 +12225,7 @@ app.get('/api/admin/time-weekly-stats', (req, res) => {
 });
 
 app.post('/api/admin/resync-time', async (req, res) => {
-  const adminPassword =
-    (req.body?.adminPassword as string) || (req.headers['x-admin-password'] as string) || '';
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   await syncAuthoritativeTimeOffset();
@@ -11900,9 +12238,8 @@ app.post('/api/admin/resync-time', async (req, res) => {
 });
 
 app.post('/api/admin/reset-user-daily-claim', (req, res) => {
-  const { adminPassword, userIdentifier, preserveStreak } = req.body || {};
-  const pwd = adminPassword || (req.headers['x-admin-password'] as string) || '';
-  if (!verifyAdmin(pwd)) {
+  const { userIdentifier, preserveStreak } = req.body || {};
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
   const rawId = String(userIdentifier || '').trim();
@@ -11952,7 +12289,7 @@ app.post('/api/admin/users/create', (req, res) => {
     vipRoomLabel,
   } = req.body || {};
 
-  if (!verifyAdmin(adminPassword)) {
+  if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Unauthorized admin request' });
   }
 
@@ -12039,7 +12376,8 @@ app.post('/api/admin/users/create', (req, res) => {
     fullAddress: 'ESP PLAY Arena',
     paymentAddress: '',
     payoutUpiId: '',
-    password: cleanPassword,
+    password: hashPassword(cleanPassword),
+    profileSetupCompleted: false,
     sponsorId: db.settings.ownerSponsorId,
     sponsorName: db.settings.ownerName,
     chosenServiceCode: 'GAME',
@@ -12086,12 +12424,12 @@ app.post('/api/admin/users/create', (req, res) => {
   db.users.push(newUser);
   ensurePersonalRoomForUser(db, newUser);
   saveDatabase(db);
-  scheduleUserFirestoreSync(db, newUser.userId);
+  scheduleUserFirestoreSync(db, newUser.userId, cleanPassword);
 
   res.json({
     success: true,
-    user: newUser,
-    message: `✅ नया खिलाड़ी "${newUser.fullName}" (@${newUser.username} | ID: ${newUser.userId} | Pass: ${cleanPassword} | Lv.${levelNum}) बन गया!`,
+    user: sanitizeUserForClient(newUser),
+    message: `✅ नया खिलाड़ी "${newUser.fullName}" (@${newUser.username} | ID: ${newUser.userId} | Lv.${levelNum}) बन गया!`,
   });
 });
 
@@ -12139,8 +12477,11 @@ app.post('/api/game/voice-rooms/:roomId/drop-packet', (req, res) => {
       (u.userId && userId && u.userId.toLowerCase() === String(userId).toLowerCase()) ||
       (u.id && userId && u.id.toLowerCase() === String(userId).toLowerCase())
   );
-  if (!room || !user) {
+  if (!room) {
     return res.status(404).json({ success: false, message: 'Room or user not found' });
+  }
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const pType: 'red' | 'blue' = packetType === 'blue' ? 'blue' : 'red';
@@ -12228,8 +12569,11 @@ app.post('/api/game/voice-rooms/:roomId/claim-packet', (req, res) => {
       (u.userId && userId && u.userId.toLowerCase() === String(userId).toLowerCase()) ||
       (u.id && userId && u.id.toLowerCase() === String(userId).toLowerCase())
   );
-  if (!room || !user) {
+  if (!room) {
     return res.status(404).json({ success: false, message: 'Room or user not found' });
+  }
+  if (!requireUserSession(req, res, user)) {
+    return;
   }
 
   const packets = Array.isArray(room.activePackets) ? room.activePackets : [];
@@ -12310,15 +12654,19 @@ app.get('/api/dm/thread', (req, res) => {
   if (!userId) {
     return res.status(400).json({ success: false, message: 'userId required' });
   }
+  const viewer = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, viewer)) {
+    return;
+  }
   const all = Array.isArray(db.directMessages) ? db.directMessages : [];
   if (!peerId) {
-    const mine = all.filter(m => m.fromUserId === userId || m.toUserId === userId);
+    const mine = all.filter(m => m.fromUserId === viewer.userId || m.toUserId === viewer.userId);
     return res.json({ success: true, messages: mine.slice(-150) });
   }
   const thread = all.filter(
     m =>
-      (m.fromUserId === userId && m.toUserId === peerId) ||
-      (m.fromUserId === peerId && m.toUserId === userId)
+      (m.fromUserId === viewer.userId && m.toUserId === peerId) ||
+      (m.fromUserId === peerId && m.toUserId === viewer.userId)
   );
   res.json({ success: true, messages: thread.slice(-120) });
 });
@@ -12337,8 +12685,11 @@ app.post('/api/dm/send', (req, res) => {
   } = req.body || {};
 
   const sender = db.users.find(u => u.userId === fromUserId || u.id === fromUserId);
+  if (!requireUserSession(req, res, sender)) {
+    return;
+  }
   const recipient = db.users.find(u => u.userId === toUserId || u.id === toUserId);
-  if (!sender || !recipient) {
+  if (!recipient) {
     return res.status(404).json({ success: false, message: 'Sender or recipient not found' });
   }
   const cleanText = String(text || '').trim();
@@ -12399,7 +12750,21 @@ app.post('/api/dm/send', (req, res) => {
 });
 
 async function startServer() {
+  try {
+    const restoreRes = await restoreDatabaseFromFirestore(db);
+    if (restoreRes.restored) {
+      console.log(`☁️ [FirestoreAutoRestore] Merged/restored ${restoreRes.restoredUsers} users (total: ${restoreRes.totalUsers}).`);
+    }
+  } catch (err: any) {
+    console.warn('[FirestoreAutoRestore] Startup restore skipped:', err?.message || err);
+  }
+  const migratedCount = migratePlaintextPasswords(db);
   ensureUniqueIdentityIntegrity(db);
+  if (migratedCount > 0) {
+    console.log(`🔐 [SecurityMigration] Migrated ${migratedCount} plaintext credentials/flags to $scrypt$ hashes.`);
+  }
+  saveDatabase(db);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

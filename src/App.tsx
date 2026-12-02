@@ -15,7 +15,6 @@ import { AdminLoginModal } from './components/AdminLoginModal.tsx';
 import { IdCardModal } from './components/IdCardModal.tsx';
 import { LegalComplianceModal } from './components/LegalComplianceModal.tsx';
 import { PostLoginProfileModal } from './components/PostLoginProfileModal.tsx';
-import { AiChatbot } from './components/AiChatbot.tsx';
 import {
   KnowIncomeAndUpgradeModal,
   KnowGamingSystemModal,
@@ -516,6 +515,9 @@ export default function App() {
         const alreadyClaimedLocal = Boolean(
           liveIstDate && claimedLocallyDate === liveIstDate
         );
+        const alreadyShownServer = Boolean(
+          liveIstDate && currentUser.lastWeeklyPopupDate === liveIstDate
+        );
 
         // Sync local durable lock if server already recorded today's claim
         if (hubData && !serverCanClaim && liveIstDate) {
@@ -529,16 +531,19 @@ export default function App() {
 
         if (!canClaimToday) {
           setShowWeeklyRewardPopup(false);
-        } else if (shownOnIstDate !== liveIstDate) {
-          // Enforce strictly ONCE per IST day even across logout & re-login
+        } else if (shownOnIstDate !== liveIstDate && !alreadyShownServer) {
+          // Enforce strictly ONCE per IST day even across logout & re-login or devices
           try {
             localStorage.setItem(shownStorageKey, liveIstDate);
           } catch {}
+          void api.markWeeklyPopupSeen(currentUser.userId, liveIstDate).then(updated => {
+            if (updated && !cancelled) setCurrentUser(updated);
+          }).catch(() => {});
           setWeeklyPopupReason(triggerSource);
           setShowWeeklyRewardPopup(true);
           if (triggerSource === 'midnight') {
             showToast(
-              `🌙 12:00 AM IST Live! Day ${hubData?.checkIn?.nextDayNumber || 1} Weekly Reward अनलॉक हो गया है!`,
+              `12:00 AM IST Live! Day ${hubData?.checkIn?.nextDayNumber || 1} Weekly Reward अनलॉक हो गया है!`,
               'reward',
               'Weekly Reward Unlocked'
             );
@@ -619,6 +624,9 @@ export default function App() {
       setGamingInitialSubTab('games');
       setActiveGamingSubTab('games');
       setCurrentTab('gaming-room');
+    }
+    if (user.profileSetupCompleted === false) {
+      setShowPostLoginProfileModal(true);
     }
     setLoginInitialIdentifier('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1167,6 +1175,7 @@ export default function App() {
             onShowIdCard={() => setIdCardModalOpen(true)}
             onOpenAdmin={() => setCurrentTab('admin')}
             onLogout={handleUserLogout}
+            onOpenProfileSetup={() => setShowPostLoginProfileModal(true)}
             onOpenVoiceRoom={(roomCode) => {
               const clean = (roomCode || '').trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
               if (clean) setInitialRoomCode(clean);
@@ -1289,6 +1298,7 @@ export default function App() {
             try {
               const d = weeklyLiveIstDateRef.current || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
               localStorage.setItem(`esp_weekly_shown_date_${currentUser.userId}`, d);
+              void api.markWeeklyPopupSeen(currentUser.userId, d).catch(() => {});
             } catch {}
             setShowWeeklyRewardPopup(false);
             if (actionTab === 'voice_room' || actionTab === 'voice-room') {
@@ -1301,6 +1311,7 @@ export default function App() {
             try {
               const d = weeklyLiveIstDateRef.current || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
               localStorage.setItem(`esp_weekly_shown_date_${currentUser.userId}`, d);
+              void api.markWeeklyPopupSeen(currentUser.userId, d).catch(() => {});
             } catch {}
             setShowWeeklyRewardPopup(false);
           }}
@@ -1659,9 +1670,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {/* 24x7 Live AI Chatbot for IOIS & ESP Platform */}
-      <AiChatbot />
     </div>
   );
 }

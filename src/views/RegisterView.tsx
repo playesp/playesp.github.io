@@ -101,7 +101,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [showGamerPassword, setShowGamerPassword] = useState(false);
   const [gamerLoading, setGamerLoading] = useState(false);
   const [step1Checking, setStep1Checking] = useState(false);
-  const [copiedField, setCopiedField] = useState<'userId' | 'username' | 'gamingId' | null>(null);
+  const [copiedField, setCopiedField] = useState<'userId' | 'username' | 'gamingId' | 'roomId' | null>(null);
   const [regUsernameCheck, setRegUsernameCheck] = useState<{
     status: 'idle' | 'checking' | 'available' | 'taken' | 'invalid';
     message: string;
@@ -124,7 +124,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     return `${prefix}${suffix}`.slice(0, 24);
   };
 
-  const handleCopyCredential = (field: 'userId' | 'username' | 'gamingId', value: string) => {
+  const handleCopyCredential = (field: 'userId' | 'username' | 'gamingId' | 'roomId', value: string) => {
     try {
       navigator.clipboard.writeText(value);
       setCopiedField(field);
@@ -526,6 +526,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     const generatedGamingId =
       registeredUser.gamingId ||
       `ESPGT${(registeredUser.userId || '').replace(/[^a-zA-Z0-9]/g, '').slice(-4) || '01'}`;
+    const generatedRoomId =
+      registeredUser.personalRoomId || registeredUser.roomAddress || '10001';
 
     return (
       <div className="max-w-2xl mx-auto py-8 px-4">
@@ -537,14 +539,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           <div className="space-y-2">
             <p className="text-xs font-bold text-[#388e3c]">
               {registeredUser.status === 'active'
-                ? 'Account Active · Ready to Sign In'
+                ? 'Account Active · Fixed Identity Assigned'
                 : 'Account Created · Pending Admin Verification'}
             </p>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900">
               बधाई हो, {registeredUser.fullName}!
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-              आपकी <strong>User ID</strong> और <strong>@Username</strong> तैयार है। नीचे दिए बटन से अपने पासवर्ड के साथ सीधे लॉगिन करें।
+              आपकी स्थायी <strong>User ID</strong>, <strong>@Username</strong> व <strong>Personal Room ID</strong> तैयार है। अब लॉगिन करके अपना <strong>Fixed Profile Setup</strong> पूरा करें।
             </p>
           </div>
 
@@ -554,13 +556,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[#2874f0]" />
                 <span className="text-xs sm:text-sm font-bold text-slate-900">
-                  Save Your Login Credentials
+                  Fixed Identity Credentials
                 </span>
               </div>
-              <span className="text-xs font-semibold text-[#388e3c]">Password Saved</span>
+              <span className="text-xs font-semibold text-[#388e3c]">Encrypted &amp; Synced</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="bg-white p-3 rounded-xl border border-slate-200">
                 <span className="text-[11px] font-medium text-slate-500 block">User ID</span>
                 <div className="flex items-center justify-between gap-1.5 mt-1">
@@ -570,10 +572,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCopyCredential('userId', registeredUser.userId)}
-                    className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-blue-50 text-[#2874f0] flex items-center justify-center cursor-pointer shrink-0"
+                    className="w-10 h-10 rounded-lg bg-slate-100 hover:bg-blue-50 text-[#2874f0] flex items-center justify-center cursor-pointer shrink-0"
                     title="Copy User ID"
                   >
-                    {copiedField === 'userId' ? <Check className="w-3.5 h-3.5 text-[#388e3c]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedField === 'userId' ? <Check className="w-4 h-4 text-[#388e3c]" /> : <Copy className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
@@ -587,10 +589,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCopyCredential('username', `@${generatedUsername}`)}
-                    className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-blue-50 text-[#2874f0] flex items-center justify-center cursor-pointer shrink-0"
+                    className="w-10 h-10 rounded-lg bg-slate-100 hover:bg-blue-50 text-[#2874f0] flex items-center justify-center cursor-pointer shrink-0"
                     title="Copy @Username"
                   >
-                    {copiedField === 'username' ? <Check className="w-3.5 h-3.5 text-[#388e3c]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedField === 'username' ? <Check className="w-4 h-4 text-[#388e3c]" /> : <Copy className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
@@ -604,10 +606,27 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCopyCredential('gamingId', generatedGamingId)}
-                    className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-orange-50 text-[#fb641b] flex items-center justify-center cursor-pointer shrink-0"
+                    className="w-10 h-10 rounded-lg bg-slate-100 hover:bg-orange-50 text-[#fb641b] flex items-center justify-center cursor-pointer shrink-0"
                     title="Copy Gaming ID"
                   >
-                    {copiedField === 'gamingId' ? <Check className="w-3.5 h-3.5 text-[#388e3c]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedField === 'gamingId' ? <Check className="w-4 h-4 text-[#388e3c]" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white p-3 rounded-xl border border-slate-200">
+                <span className="text-[11px] font-medium text-slate-500 block">Personal Room ID</span>
+                <div className="flex items-center justify-between gap-1.5 mt-1">
+                  <span className="font-mono font-bold text-sm text-[#388e3c] select-all truncate">
+                    #{generatedRoomId}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCredential('roomId', generatedRoomId)}
+                    className="w-10 h-10 rounded-lg bg-slate-100 hover:bg-emerald-50 text-[#388e3c] flex items-center justify-center cursor-pointer shrink-0"
+                    title="Copy Personal Room ID"
+                  >
+                    {copiedField === 'roomId' ? <Check className="w-4 h-4 text-[#388e3c]" /> : <Copy className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
@@ -629,7 +648,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 className="fk-btn-orange flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl text-sm"
               >
                 <Lock className="w-4 h-4" />
-                <span>Login to Dashboard</span>
+                <span>Login &amp; Complete Fixed Profile</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
@@ -671,7 +690,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('home')}
-          className="btn-3d-navy min-h-[40px] px-4 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
+          className="btn-3d-navy min-h-[44px] px-4 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Home</span>
@@ -686,7 +705,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               onSelectTab('login');
             }
           }}
-          className="fk-btn-blue min-h-[40px] px-4 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
+          className="fk-btn-blue min-h-[44px] px-4 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
         >
           <Lock className="w-3.5 h-3.5" />
           <span>Member Login</span>

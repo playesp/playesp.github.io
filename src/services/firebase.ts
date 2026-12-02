@@ -30,7 +30,11 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const ADMIN_OWNER_EMAIL = 'ashokraj7676767676@gmail.com';
+export const ADMIN_OWNER_EMAIL = 'rainakshworld@gmail.com';
+export const ADMIN_OWNER_EMAILS = new Set<string>([
+  'rainakshworld@gmail.com',
+  'ashokraj7676767676@gmail.com',
+]);
 export const GOOGLE_SHEETS_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.file',
@@ -373,6 +377,8 @@ function buildValidatedUserDoc(
       : [],
     lastDailyCheckInDate: clampString(userData.lastDailyCheckInDate, 32),
     lastDailySpin: clampString(userData.lastDailySpin, 64),
+    ...(userData.lastWeeklyPopupDate ? { lastWeeklyPopupDate: clampString(userData.lastWeeklyPopupDate, 32) } : {}),
+    ...(typeof userData.profileSetupCompleted === 'boolean' ? { profileSetupCompleted: userData.profileSetupCompleted } : {}),
     workspaceState: sanitizeWorkspaceState(userData.workspaceState),
     registeredFromHost: clampString(userData.registeredFromHost, 128),
     swiAppLink: clampString(userData.swiAppLink, 500),
@@ -386,7 +392,6 @@ function buildValidatedUserDoc(
     rejectedAt: clampString(userData.rejectedAt, 64),
     ...(lockKeys?.phoneLockKey ? { phoneLockKey: lockKeys.phoneLockKey } : {}),
     ...(lockKeys?.emailLockKey ? { emailLockKey: lockKeys.emailLockKey } : {}),
-    password: clampString(userData.password, 128),
     role,
     createdAt: createdAt.length >= 4 ? createdAt : nowIso,
     updatedAt: nowIso,
@@ -434,7 +439,6 @@ function buildCloudRegistrationDoc(
     fullAddress: clampString(userData.fullAddress, 300),
     paymentAddress: clampString(userData.paymentAddress, 120),
     payoutUpiId: clampString(userData.payoutUpiId || userData.paymentAddress, 120),
-    password: clampString(userData.password, 128),
     sponsorId: clampString(userData.sponsorId, 64),
     sponsorName: clampString(userData.sponsorName, 120),
     chosenServiceCode: clampString(userData.chosenServiceCode, 24),
@@ -454,6 +458,8 @@ function buildCloudRegistrationDoc(
     frameType: clampString(userData.frameType, 64) || 'standard',
     personalRoomId: roomNum,
     roomAddress: roomNum,
+    ...(typeof userData.profileSetupCompleted === 'boolean' ? { profileSetupCompleted: userData.profileSetupCompleted } : {}),
+    ...(userData.lastWeeklyPopupDate ? { lastWeeklyPopupDate: clampString(userData.lastWeeklyPopupDate, 32) } : {}),
     registeredFromHost: detectedHost,
     swiAppLink: clampString(userData.swiAppLink, 500),
     swiAppNote: clampString(userData.swiAppNote, 500),
@@ -916,6 +922,8 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
       : [],
     lastDailyCheckInDate: clampString(userData.lastDailyCheckInDate, 32),
     lastDailySpin: clampString(userData.lastDailySpin, 64),
+    ...(userData.lastWeeklyPopupDate ? { lastWeeklyPopupDate: clampString(userData.lastWeeklyPopupDate, 32) } : {}),
+    ...(typeof userData.profileSetupCompleted === 'boolean' ? { profileSetupCompleted: userData.profileSetupCompleted } : {}),
     workspaceState: sanitizeWorkspaceState(userData.workspaceState),
     registeredFromHost: clampString(userData.registeredFromHost, 128),
     swiAppLink: clampString(userData.swiAppLink, 500),
@@ -930,7 +938,6 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
     isFrozen: Boolean(userData.isFrozen),
     frozenReason: clampString(userData.frozenReason, 500),
     frozenAt: clampString(userData.frozenAt, 64),
-    password: clampString(pass, 128),
     createdAt: clampString(userData.createdAt, 64) || nowIso,
     updatedAt: nowIso,
   };
@@ -1528,7 +1535,6 @@ function mergeAdminCloudRecords(records: any[]): any[] {
       fullAddress: newer.fullAddress || older.fullAddress || '',
       paymentAddress: newer.paymentAddress || older.paymentAddress || '',
       payoutUpiId: newer.payoutUpiId || older.payoutUpiId || '',
-      password: newer.password || older.password || '',
       swiAppLink: newer.swiAppLink || older.swiAppLink || '',
       swiAppNote: newer.swiAppNote || older.swiAppNote || '',
       rejectionReason: newer.rejectionReason ?? older.rejectionReason ?? '',
@@ -1935,11 +1941,8 @@ export async function fetchPublicSponsorFromCloud(refOrUsername: string): Promis
 
 export function isVerifiedOwnerAdmin(): boolean {
   const user = auth.currentUser;
-  return Boolean(
-    user &&
-      user.emailVerified &&
-      String(user.email || '').trim().toLowerCase() === ADMIN_OWNER_EMAIL
-  );
+  const email = String(user?.email || '').trim().toLowerCase();
+  return Boolean(user && user.emailVerified && ADMIN_OWNER_EMAILS.has(email));
 }
 
 export function getAdminFirebaseUser(): FirebaseUser | null {
@@ -1965,7 +1968,7 @@ export async function googleSignInForAdmin(): Promise<{
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedGoogleAccessToken = credential?.accessToken || null;
   const email = String(result.user.email || '').trim().toLowerCase();
-  const isOwnerAdmin = Boolean(result.user.emailVerified && email === ADMIN_OWNER_EMAIL);
+  const isOwnerAdmin = Boolean(result.user.emailVerified && ADMIN_OWNER_EMAILS.has(email));
   return {
     user: result.user,
     accessToken: cachedGoogleAccessToken,

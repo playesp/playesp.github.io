@@ -55,6 +55,8 @@
         "claimedDays": { "type": "array" },
         "lastDailyCheckInDate": { "type": "string", "maxLength": 32 },
         "lastDailySpin": { "type": "string", "maxLength": 64 },
+        "lastWeeklyPopupDate": { "type": "string", "maxLength": 32 },
+        "profileSetupCompleted": { "type": "boolean" },
         "workspaceState": { "type": "object" },
         "registeredFromHost": { "type": "string", "maxLength": 128 },
         "swiAppLink": { "type": "string", "maxLength": 500 },
@@ -110,6 +112,8 @@
         "frameType": { "type": "string", "maxLength": 64 },
         "personalRoomId": { "type": "string", "maxLength": 24 },
         "roomAddress": { "type": "string", "maxLength": 24 },
+        "profileSetupCompleted": { "type": "boolean" },
+        "lastWeeklyPopupDate": { "type": "string", "maxLength": 32 },
         "registeredFromHost": { "type": "string", "maxLength": 128 },
         "swiAppLink": { "type": "string", "maxLength": 500 },
         "swiAppNote": { "type": "string", "maxLength": 500 },
@@ -205,6 +209,8 @@
         "claimedDays": { "type": "array" },
         "lastDailyCheckInDate": { "type": "string", "maxLength": 32 },
         "lastDailySpin": { "type": "string", "maxLength": 64 },
+        "lastWeeklyPopupDate": { "type": "string", "maxLength": 32 },
+        "profileSetupCompleted": { "type": "boolean" },
         "workspaceState": { "type": "object" },
         "registeredFromHost": { "type": "string", "maxLength": 128 },
         "swiAppLink": { "type": "string", "maxLength": 500 },
@@ -285,6 +291,7 @@
         "quantity": { "type": "number" },
         "coinCost": { "type": "number" },
         "charmValue": { "type": "number" },
+        "recipientCoinsReturn": { "type": "number" },
         "senderId": { "type": "string", "minLength": 2, "maxLength": 64 },
         "senderName": { "type": "string", "maxLength": 120 },
         "recipientId": { "type": "string", "maxLength": 64 },
@@ -705,6 +712,72 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["username", "userId", "authUid", "createdAt"]
+    },
+    "ServerCloudSnapshot": {
+      "title": "ServerCloudSnapshot",
+      "description": "AES-256-GCM encrypted server cloud mirror shard for zero-data-loss startup auto-restore",
+      "type": "object",
+      "properties": {
+        "shardId": { "type": "string", "minLength": 10, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["manifest", "chunk"] },
+        "chunkIndex": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "userCount": { "type": "number" },
+        "iv": { "type": "string", "maxLength": 64 },
+        "tag": { "type": "string", "maxLength": 64 },
+        "ciphertext": { "type": "string", "maxLength": 750000 },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["shardId", "kind", "iv", "tag", "ciphertext", "checksum", "updatedAt"]
+    },
+    "RecipientGiftInbox": {
+      "title": "RecipientGiftInbox",
+      "description": "Zero-PII recipient gift summary & recent gift feed synced across devices",
+      "type": "object",
+      "properties": {
+        "recipientKey": { "type": "string", "maxLength": 64 },
+        "recipientId": { "type": "string", "maxLength": 64 },
+        "totalReceivedCount": { "type": "number" },
+        "totalReceivedGiftItems": { "type": "number" },
+        "totalReceivedCharms": { "type": "number" },
+        "totalReceivedCoinsReturn": { "type": "number" },
+        "receivedGifts": { "type": "object" },
+        "recentGifts": { "type": "array", "items": { "type": "object" } },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "recipientKey", "recipientId", "totalReceivedCount", "totalReceivedGiftItems",
+        "totalReceivedCharms", "totalReceivedCoinsReturn", "recentGifts", "updatedAt"
+      ]
+    },
+    "PublicIntakeKey": {
+      "title": "PublicIntakeKey",
+      "description": "Public RSA-OAEP key for cross-origin sealed registration delivery",
+      "type": "object",
+      "properties": {
+        "keyId": { "type": "string", "maxLength": 64 },
+        "publicKeyJwk": { "type": "object" },
+        "hasAdminPassword": { "type": "boolean" },
+        "userCount": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["keyId", "publicKeyJwk", "hasAdminPassword", "updatedAt"]
+    },
+    "SealedRegistration": {
+      "title": "SealedRegistration",
+      "description": "RSA-OAEP + AES-256-GCM encrypted registration envelope from cross-origin clients",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 64 },
+        "encryptedKey": { "type": "string", "maxLength": 2000 },
+        "iv": { "type": "string", "maxLength": 64 },
+        "ciphertext": { "type": "string", "maxLength": 400000 },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "encryptedKey", "iv", "ciphertext", "checksum", "createdAt"]
     }
   },
   "firestore": {
@@ -819,6 +892,22 @@
     "/activity_sessions/{sessionId}": {
       "schema": "OnlineActivitySession",
       "description": "User presence session tracking"
+    },
+    "/server_cloud_snapshots/{shardId}": {
+      "schema": "ServerCloudSnapshot",
+      "description": "AES-256-GCM encrypted server database mirror for startup auto-restore"
+    },
+    "/recipient_gift_inbox/{recipientKey}": {
+      "schema": "RecipientGiftInbox",
+      "description": "Zero-PII cross-device gift inbox for gift recipients"
+    },
+    "/public_intake_keys/{keyId}": {
+      "schema": "PublicIntakeKey",
+      "description": "Public RSA-OAEP intake encryption key"
+    },
+    "/sealed_registrations/{regId}": {
+      "schema": "SealedRegistration",
+      "description": "RSA-OAEP sealed registration payloads from GitHub Pages"
     }
   }
 }

@@ -1262,7 +1262,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       email: u.email || '',
       fullAddress: u.fullAddress || '',
       paymentAddress: u.payoutUpiId || u.paymentAddress || '',
-      password: u.password || '',
+      password: '',
       chosenServiceCode: u.chosenServiceCode || (u.accountType === 'gamer' ? 'GAMING' : 'EMO'),
       chosenServiceName: u.chosenServiceName || (u.accountType === 'gamer' ? 'ESP PLAY Gaming Only' : 'EARN MONEY ONLINE'),
       joiningFee: String(u.joiningFee ?? 0),
@@ -2493,9 +2493,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <div className="font-bold text-[#2874f0] select-all">{u.userId}</div>
                           <div className="text-slate-600 select-all">{u.phone}</div>
                         </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-amber-900 select-all">
-                          <span className="px-2 py-0.5 rounded-sm bg-amber-50 border border-amber-200">
-                            {u.password || '—'}
+                        <td className="py-2.5 px-3 font-mono font-bold text-emerald-800">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-emerald-50 border border-emerald-200 text-[11px]">
+                            🔒 $scrypt$ Encrypted
                           </span>
                         </td>
                         <td className="py-2.5 px-3">
@@ -2528,7 +2528,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 fullName: u.fullName,
                                 username: u.username || '',
                                 phone: u.phone || '',
-                                password: u.password || '',
+                                password: '',
                                 coins: String(u.coins || 0),
                                 charms: String(u.charms || 0),
                                 gameLevel: String(u.gameLevel || 1),
@@ -2739,9 +2739,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
                         {/* Password & Joined Sponsor */}
                         <td className="py-3 px-3 space-y-1 min-w-[165px]">
-                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[11px] font-bold select-all">
-                            <Key className="w-3 h-3 text-amber-600 shrink-0" />
-                            <span>{u.password || '—'}</span>
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-[11px] font-bold">
+                            <Key className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>🔒 Hashed ($scrypt$)</span>
                           </div>
                           <div className="text-[10px] text-slate-600 pt-0.5">
                             <span className="block text-[9px] uppercase font-bold text-slate-400">Joined Under (Sponsor):</span>
@@ -6235,9 +6235,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-bold mb-1">Login Password</label>
+                <label className="block font-bold mb-1">Reset Password (Optional)</label>
                 <input
                   type="text"
+                  placeholder="नया पासवर्ड डालें (खाली = अपरिवर्तित)"
                   value={editingPlayerModal.password}
                   onChange={e => setEditingPlayerModal(p => p && ({ ...p, password: e.target.value }))}
                   className="w-full bg-amber-50 border border-amber-300 rounded-sm px-3 py-1.5 font-mono font-bold"
@@ -6484,7 +6485,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-500 font-mono truncate">
-                          Pass: {u.password || '—'} · Plan: {u.chosenServiceCode || '—'} · Sponsor: {u.sponsorId || 'ROOT'} · ₹{u.balance || 0}
+                          🔒 Hashed · Plan: {u.chosenServiceCode || '—'} · Sponsor: {u.sponsorId || 'ROOT'} · ₹{u.balance || 0}
                         </div>
                       </div>
                       <button
@@ -6648,9 +6649,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block font-bold mb-1 text-amber-800">🔑 Login Password</label>
+                <label className="block font-bold mb-1 text-amber-800">🔑 Reset Login Password (Optional)</label>
                 <input
                   type="text"
+                  placeholder="नया पासवर्ड सेट करें (खाली = पुराना सुरक्षित)"
                   value={totalControlUser.password}
                   onChange={e => setTotalControlUser(p => p && ({ ...p, password: e.target.value }))}
                   className="w-full bg-amber-50 border border-amber-300 rounded-sm px-2.5 py-1.5 font-mono font-bold"

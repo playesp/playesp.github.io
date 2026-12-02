@@ -129,7 +129,7 @@ export interface UserProfile {
   lastDailySpin?: string; // ISO date timestamp of last 24-hour Daily Lucky Spin
   friendsCount?: number;
   friendsList?: string[]; // Real added friend userIds
-  receivedGifts?: Record<string, { id: string; name: string; icon: string; count: number; coinCost?: number; charmValue?: number; lastReceivedAt?: string; lastSenderName?: string }>;
+  receivedGifts?: Record<string, { id: string; name: string; icon: string; count: number; coinCost?: number; charmValue?: number; coinsReturned?: number; lastReceivedAt?: string; lastSenderName?: string }>;
   visitorCount?: number;
   crownPost?: boolean;
   frameType?: 'royal-dragon-crown' | 'cosmic-neon' | 'vip-gold' | 'wolf-night' | 'judge-justice' | 'standard' | 'pro-player' | 'rookie' | 'clan-leader' | string;
@@ -226,6 +226,8 @@ export interface UserProfile {
 
   // Daily Gaming Retention, Fresh Intel Quiz, Free Skill Play & Coin Power Boosters
   lastDailyCheckInDate?: string; // YYYY-MM-DD
+  lastWeeklyPopupDate?: string; // YYYY-MM-DD (Once per IST day cross-device lock)
+  profileSetupCompleted?: boolean; // Set true once user finishes Fixed Profile Setup
   dailyQuizDate?: string; // YYYY-MM-DD
   dailyQuizCorrectCount?: number;
   dailyFreeGameDate?: string; // YYYY-MM-DD
@@ -297,8 +299,10 @@ export interface UserCompleteProfileBundle {
     all: GiftHistoryRecord[];
     totalSentCoins: number;
     totalReceivedCharms: number;
+    totalReceivedCoinsReturn?: number;
     totalSentCount?: number;
     totalReceivedCount?: number;
+    totalReceivedGiftItems?: number;
     totalCashbackCoins?: number;
     ledgerSource?: string;
     resolvedUserId?: string;
@@ -725,6 +729,7 @@ export interface GiftHistoryRecord {
   charmValue: number;
   unitCoinCost?: number;
   cashbackCoins?: number;
+  recipientCoinsReturn?: number;
   coinsSpent?: number;
   charmsEarned?: number;
   ledgerVerified?: boolean;

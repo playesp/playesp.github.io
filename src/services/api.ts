@@ -159,9 +159,13 @@ function makeJsonResponse(data: any, status = 200): Response {
 
 function withSessionHeader(init?: RequestInit): RequestInit {
   const token = safeGetStorageItem(SESSION_TOKEN_KEY);
+  const adminToken = safeGetStorageItem(ADMIN_SESSION_TOKEN_KEY);
   const headers = new Headers(init?.headers || {});
   if (token && !headers.has('x-session-token')) {
     headers.set('x-session-token', token);
+  }
+  if (adminToken && !headers.has('x-admin-token')) {
+    headers.set('x-admin-token', adminToken);
   }
   return {
     ...(init || {}),
@@ -229,6 +233,21 @@ const SESSION_ADMIN_KEY = 'esp_admin_logged';
 const ADMIN_PASS_KEY = 'esp_admin_pass';
 const ADMIN_SESSION_TOKEN_KEY = 'esp_admin_session_token';
 const CLIENT_DEVICE_ID_KEY = 'esp_device_id';
+
+const inMemoryVaultSecrets = new Map<string, string>();
+let inMemoryAdminPass = '';
+
+function rememberVaultSecret(userId: string | undefined, secret?: string) {
+  if (!userId || !secret) return;
+  const clean = String(secret).trim();
+  if (!clean || clean.startsWith('$scrypt$') || clean.startsWith('$static$')) return;
+  inMemoryVaultSecrets.set(userId.toLowerCase(), clean);
+}
+
+function sanitizeUserForClientStorage(user: UserProfile): UserProfile {
+  const { password: _pw, terminatedTokens: _tt, ...safeUser } = user as any;
+  return safeUser as UserProfile;
+}
 
 function readPendingRegQueue(): PendingRegistrationSync[] {
   if (typeof window === 'undefined') return [];
@@ -357,17 +376,14 @@ function readAllLocalBackupUsers(): UserProfile[] {
 function saveUserToLocalBackup(user: UserProfile, overridePassword?: string) {
   if (typeof window === 'undefined' || !user?.userId) return;
   try {
+    rememberVaultSecret(user.userId, overridePassword || user.password);
     const raw = localStorage.getItem(USERS_BACKUP_KEY);
     const list: UserProfile[] = raw ? JSON.parse(raw) : [];
     const safeList = Array.isArray(list) ? list : [];
     const idx = safeList.findIndex(
       u => (u.userId || '').toLowerCase() === user.userId.toLowerCase()
     );
-    const existingPass = idx >= 0 ? safeList[idx]?.password : undefined;
-    const merged: UserProfile = {
-      ...user,
-      password: overridePassword || user.password || existingPass,
-    };
+    const merged = sanitizeUserForClientStorage(user);
     if (idx >= 0) {
       safeList[idx] = merged;
     } else {
@@ -435,11 +451,22 @@ export function detectClientDevice(): {
 }
 
 function resolvePasswordForUser(user: UserProfile, explicitPass?: string): string {
-  if (explicitPass && explicitPass.trim()) return explicitPass.trim();
-  if (user.password && user.password.trim()) return user.password.trim();
+  const cleanExplicit = String(explicitPass || '').trim();
+  if (cleanExplicit && !cleanExplicit.startsWith('$scrypt$') && !cleanExplicit.startsWith('$static$')) {
+    rememberVaultSecret(user?.userId, cleanExplicit);
+    return cleanExplicit;
+  }
+  const mem = user?.userId ? inMemoryVaultSecrets.get(user.userId.toLowerCase()) : undefined;
+  if (mem) return mem;
+  const userPw = String(user?.password || '').trim();
+  if (userPw && !userPw.startsWith('$scrypt$') && !userPw.startsWith('$static$')) {
+    rememberVaultSecret(user?.userId, userPw);
+    return userPw;
+  }
   const backups = readAllLocalBackupUsers();
   const matched = backups.find(b => (b.userId || '').toLowerCase() === (user.userId || '').toLowerCase());
-  return matched?.password ? String(matched.password).trim() : '';
+  const bkPw = matched?.password ? String(matched.password).trim() : '';
+  return bkPw && !bkPw.startsWith('$scrypt$') && !bkPw.startsWith('$static$') ? bkPw : '';
 }
 
 interface UserLedgerCache {
@@ -735,11 +762,11 @@ async function hydrateNewerUserFromCloudVault(
       50
     );
 
+    rememberVaultSecret(localUser.userId, pass);
     const mergedCandidate: UserProfile = {
       ...localUser,
       ...(shouldAdoptUser ? cloudVaultUser : {}),
       ...(mergedRooms.length > 0 ? { joinedRooms: mergedRooms } : {}),
-      password: pass,
     };
 
     try {
@@ -758,7 +785,8 @@ async function hydrateNewerUserFromCloudVault(
       });
       const restoreData = await restoreRes.json();
       if (restoreData?.success && restoreData.user) {
-        return { ...restoreData.user, password: pass };
+        rememberVaultSecret(restoreData.user.userId, pass);
+        return sanitizeUserForClientStorage(restoreData.user);
       }
     } catch {
       // keep merged cloud candidate offline
@@ -786,8 +814,10 @@ export const api = {
   setStoredUser(user: UserProfile | null, sessionToken?: string) {
     try {
       if (user) {
-        localStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
-        saveUserToLocalBackup(user);
+        rememberVaultSecret(user.userId, user.password);
+        const safeUser = sanitizeUserForClientStorage(user);
+        localStorage.setItem(SESSION_USER_KEY, JSON.stringify(safeUser));
+        saveUserToLocalBackup(safeUser);
         if (sessionToken) {
           localStorage.setItem(SESSION_TOKEN_KEY, sessionToken);
         }
@@ -805,7 +835,7 @@ export const api = {
   },
 
   getStoredAdminPass(): string {
-    return safeGetStorageItem(ADMIN_PASS_KEY);
+    return inMemoryAdminPass;
   },
 
   getStoredAdminToken(): string {
@@ -814,13 +844,14 @@ export const api = {
 
   setStoredAdmin(isAdmin: boolean, password = '', adminToken?: string) {
     try {
+      localStorage.removeItem(ADMIN_PASS_KEY);
       if (isAdmin) {
+        if (password) inMemoryAdminPass = password;
         localStorage.setItem(SESSION_ADMIN_KEY, 'true');
-        if (password) localStorage.setItem(ADMIN_PASS_KEY, password);
         if (adminToken) localStorage.setItem(ADMIN_SESSION_TOKEN_KEY, adminToken);
       } else {
+        inMemoryAdminPass = '';
         localStorage.removeItem(SESSION_ADMIN_KEY);
-        localStorage.removeItem(ADMIN_PASS_KEY);
         localStorage.removeItem(ADMIN_SESSION_TOKEN_KEY);
       }
     } catch {
@@ -1111,7 +1142,7 @@ export const api = {
         typeof data.sessionToken === 'string' && data.sessionToken.startsWith('esp_static_');
       const mergedUser = {
         ...data.user,
-        password: formData.password || data.user.password,
+        password: formData.password || resolvePasswordForUser(data.user),
         paymentScreenshot: formData.paymentScreenshot || data.user.paymentScreenshot || '',
         registeredFromHost: data.user.registeredFromHost || currentHost,
       };
@@ -1311,7 +1342,7 @@ export const api = {
       void syncUserAndHistoryToCloud(
         snapshotToFlush,
         { joinedRooms: snapshotToFlush.joinedRooms || [] },
-        stored.password
+        resolvePasswordForUser(snapshotToFlush)
       ).catch(() => {});
     }
     try {
@@ -1335,7 +1366,8 @@ export const api = {
     if (stored && stored.userId.toLowerCase() === userId.toLowerCase()) {
       const updated = { ...stored, workspaceState };
       this.setStoredUser(updated, sessionToken || undefined);
-      void pushDeviceSyncVault(updated, updated.password).catch(() => {});
+      const vaultPass = resolvePasswordForUser(updated);
+      if (vaultPass) void pushDeviceSyncVault(updated, vaultPass).catch(() => {});
     }
     try {
       await apiFetch(`/api/user/${encodeURIComponent(userId)}/workspace-state`, {
@@ -1585,10 +1617,34 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Failed to update profile');
     if (data.user) {
       this.setStoredUser(data.user, sessionToken);
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
       void syncUserToFirestore(data.user, true).catch(() => {});
     }
     return data.user;
+  },
+
+  async markWeeklyPopupSeen(userId: string, date: string): Promise<UserProfile | null> {
+    const sessionToken = this.getStoredSessionToken();
+    try {
+      const res = await apiFetch(`/api/user/${encodeURIComponent(userId)}/weekly-popup-seen`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-session-token': sessionToken,
+        },
+        body: JSON.stringify({ date }),
+      });
+      const data = await res.json();
+      if (data?.success && data.user) {
+        this.setStoredUser(data.user, sessionToken);
+        void syncUserToFirestore(data.user, true).catch(() => {});
+        return data.user;
+      }
+    } catch {
+      // ignore offline lock sync failure; localStorage fallback already handles offline state
+    }
+    return null;
   },
 
   async terminateSession(userId: string, sessionId?: string, terminateAllOthers = false) {
@@ -1621,7 +1677,8 @@ export const api = {
     if (data.user) {
       this.setStoredUser(data.user);
       void syncUserToFirestore(data.user, true).catch(() => {});
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
     }
     return data;
   },
@@ -1709,7 +1766,7 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Failed to update user status');
     const safeStatus = (status === 'active' || status === 'rejected' ? status : 'pending') as 'active' | 'pending' | 'rejected';
     await updateUserStatusInFirestore(userId, safeStatus, data.user).catch(() => false);
-    if (data.user) saveUserToLocalBackup(data.user, data.user.password);
+    if (data.user) saveUserToLocalBackup(data.user, resolvePasswordForUser(data.user));
     return data;
   },
 
@@ -1721,16 +1778,17 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Failed to approve payout');
+    const vaultPass = data.user ? resolvePasswordForUser(data.user) : '';
     await Promise.allSettled([
       ...(data.payout ? [pushPayoutToCloud(data.payout)] : []),
       ...(data.user
         ? [
             syncUserToFirestore(data.user, true),
-            pushDeviceSyncVault(data.user, data.user.password),
+            ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
           ]
         : []),
     ]);
-    if (data.user) saveUserToLocalBackup(data.user, data.user.password);
+    if (data.user) saveUserToLocalBackup(data.user, vaultPass);
     return data;
   },
 
@@ -1742,16 +1800,17 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Failed to reject payout');
+    const vaultPass = data.user ? resolvePasswordForUser(data.user) : '';
     await Promise.allSettled([
       ...(data.payout ? [pushPayoutToCloud(data.payout)] : []),
       ...(data.user
         ? [
             syncUserToFirestore(data.user, true),
-            pushDeviceSyncVault(data.user, data.user.password),
+            ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
           ]
         : []),
     ]);
-    if (data.user) saveUserToLocalBackup(data.user, data.user.password);
+    if (data.user) saveUserToLocalBackup(data.user, vaultPass);
     return data;
   },
 
@@ -2055,7 +2114,8 @@ export const api = {
     if (data.user) {
       this.setStoredUser(data.user);
       void syncUserToFirestore(data.user, true).catch(() => {});
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
     }
     return data;
   },
@@ -2290,7 +2350,7 @@ export const api = {
           ]
         : []),
     ]);
-    if (data.user) saveUserToLocalBackup(data.user, data.user.password);
+    if (data.user) saveUserToLocalBackup(data.user, resolvePasswordForUser(data.user));
     return data;
   },
 
@@ -2832,7 +2892,8 @@ export const api = {
     }
     if (data.success && data.user) {
       void syncUserToFirestore(data.user, true).catch(() => {});
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
     }
     return data;
   },
@@ -2975,7 +3036,7 @@ export const api = {
     }
     if (isSelf && baseUser.userId) {
       upsertLedgerCache(baseUser.userId, { coinTransactions, giftHistory, gamePlayHistory, joinedRooms });
-      this.setStoredUser({ ...baseUser, password: pass || baseUser.password });
+      this.setStoredUser(baseUser);
     }
 
     const giftSent = giftHistory.filter(g => String(g.senderId || '').toLowerCase() === canonicalUidLower);
@@ -3200,10 +3261,11 @@ export const api = {
     });
     const data = await res.json();
     if (data.success && data.user) {
-      saveUserToLocalBackup(data.user, data.user.password);
+      const vaultPass = resolvePasswordForUser(data.user);
+      saveUserToLocalBackup(data.user, vaultPass);
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
-        pushDeviceSyncVault(data.user, data.user.password),
+        ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
         pushPublicSponsorToCloud(data.user),
         ...(data.coinTransaction
           ? [
@@ -3607,7 +3669,8 @@ export const api = {
     if (data.user) {
       this.setStoredUser(data.user);
       void syncUserToFirestore(data.user, true).catch(() => {});
-      void pushDeviceSyncVault(data.user, data.user.password).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
     }
     return data;
   },
@@ -3625,16 +3688,17 @@ export const api = {
     });
     const data = await res.json();
     if (data.success) {
+      const vaultPass = data.user ? resolvePasswordForUser(data.user) : '';
       await Promise.allSettled([
         ...(data.redemption ? [pushGiftCardToCloud(data.redemption)] : []),
         ...(data.user
           ? [
               syncUserToFirestore(data.user, true),
-              pushDeviceSyncVault(data.user, data.user.password),
+              ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
             ]
           : []),
       ]);
-      if (data.user) saveUserToLocalBackup(data.user, data.user.password);
+      if (data.user) saveUserToLocalBackup(data.user, vaultPass);
     }
     return data;
   },
@@ -3700,10 +3764,11 @@ export const api = {
     });
     const data = await res.json();
     if (data.success && data.user) {
-      saveUserToLocalBackup(data.user, data.user.password);
+      const vaultPass = resolvePasswordForUser(data.user);
+      saveUserToLocalBackup(data.user, vaultPass);
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
-        pushDeviceSyncVault(data.user, data.user.password),
+        ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
       ]);
     }
     return data;
@@ -3757,16 +3822,17 @@ export const api = {
     });
     const data = await res.json();
     if (data.success) {
+      const vaultPass = data.user ? resolvePasswordForUser(data.user) : '';
       await Promise.allSettled([
         ...(data.upgrade ? [pushPlanUpgradeToCloud(data.upgrade)] : []),
         ...(data.user
           ? [
               syncUserToFirestore(data.user, true),
-              pushDeviceSyncVault(data.user, data.user.password),
+              ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
             ]
           : []),
       ]);
-      if (data.user) saveUserToLocalBackup(data.user, data.user.password);
+      if (data.user) saveUserToLocalBackup(data.user, vaultPass);
     }
     return data;
   },
@@ -3812,10 +3878,11 @@ export const api = {
     });
     const data = await res.json();
     if (data.success && data.user) {
-      saveUserToLocalBackup(data.user, data.user.password);
+      const vaultPass = resolvePasswordForUser(data.user);
+      saveUserToLocalBackup(data.user, vaultPass);
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
-        pushDeviceSyncVault(data.user, data.user.password),
+        ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
       ]);
     }
     return data;
@@ -3837,10 +3904,11 @@ export const api = {
     });
     const data = await res.json();
     if (data.success && data.user) {
-      saveUserToLocalBackup(data.user, data.user.password);
+      const vaultPass = resolvePasswordForUser(data.user);
+      saveUserToLocalBackup(data.user, vaultPass);
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
-        pushDeviceSyncVault(data.user, data.user.password),
+        ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
       ]);
     }
     return data;
@@ -4015,10 +4083,11 @@ export const api = {
     });
     const data = await res.json();
     if (data.success && data.user) {
-      saveUserToLocalBackup(data.user, data.user.password);
+      const vaultPass = resolvePasswordForUser(data.user);
+      saveUserToLocalBackup(data.user, vaultPass);
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
-        pushDeviceSyncVault(data.user, data.user.password),
+        ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
         ...(data.transaction ? [pushCoinTransactionToCloud(data.transaction)] : []),
         syncUserAndHistoryToCloud(data.user, {
           coinTransactions: data.transaction ? [data.transaction] : [],
@@ -4055,10 +4124,11 @@ export const api = {
     });
     const data = await res.json();
     if (data.success && data.user) {
-      saveUserToLocalBackup(data.user, payload.password || data.user.password);
+      const vaultPass = payload.password || resolvePasswordForUser(data.user);
+      saveUserToLocalBackup(data.user, vaultPass);
       await Promise.allSettled([
         syncUserToFirestore(data.user, true),
-        pushDeviceSyncVault(data.user, payload.password || data.user.password),
+        ...(vaultPass ? [pushDeviceSyncVault(data.user, vaultPass)] : []),
         pushPublicSponsorToCloud(data.user),
       ]);
     }
@@ -4133,6 +4203,34 @@ export const api = {
   },
 
   // ---------------- Multi-Device Admin Panel Auth & Device Controls (Max 4 Admin Devices) ----------------
+  async getAdminAuthStatus(): Promise<{ success: boolean; needsSetup: boolean; maxDevices: number }> {
+    try {
+      const res = await apiFetch('/api/admin/auth/status');
+      return await res.json();
+    } catch {
+      return { success: true, needsSetup: false, maxDevices: 4 };
+    }
+  },
+
+  async bootstrapAdminPassword(
+    newPassword: string
+  ): Promise<{ success: boolean; adminToken?: string; message?: string; activeSessions?: AdminSession[]; maxDevices?: number }> {
+    const deviceInfo = detectClientDevice();
+    const res = await apiFetch('/api/admin/auth/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        newPassword,
+        deviceId: deviceInfo.deviceId,
+        deviceInfo,
+      }),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || 'Admin पासवर्ड सेट नहीं हो सका');
+    this.setStoredAdmin(true, newPassword, data.adminToken);
+    return data;
+  },
+
   async adminLogin(
     adminPassword: string,
     opts?: { replaceSessionId?: string; replaceOldestDevice?: boolean }
@@ -4433,7 +4531,7 @@ export const api = {
           const cloudOk = await pushRegistrationToCloudBridge(data.user, host).catch(() => false);
           if (!isOfflineRes && cloudOk) {
             removePendingRegSync(entry.id);
-            saveUserToLocalBackup(data.user, entry.formData?.password || data.user.password);
+            saveUserToLocalBackup(data.user, entry.formData?.password || resolvePasswordForUser(data.user));
             this.setStoredUser(data.user, data.sessionToken);
             return { success: true, user: data.user, message: '✅ आपका अकाउंट सर्वर और क्लाउड पर सफलतापूर्वक सिंक हो गया!' };
           }

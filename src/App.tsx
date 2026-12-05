@@ -650,10 +650,10 @@ export default function App() {
     setCurrentTab('home');
   };
 
-  const handleAdminLogin = (password: string, adminToken?: string) => {
+  const handleAdminLogin = (password: string, adminToken?: string, adminId?: string) => {
     setIsAdmin(true);
     setAdminPassword(password);
-    api.setStoredAdmin(true, password, adminToken);
+    api.setStoredAdmin(true, password, adminToken, adminId);
     setCurrentTab('admin');
   };
 

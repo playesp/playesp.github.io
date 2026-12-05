@@ -43,34 +43,18 @@ import {
   Copy,
   Check,
   Link2,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Download
 } from 'lucide-react';
 import type { PlatformSettings, ServiceItem, UserProfile, PayoutRequest, CoinRechargeRequest, HomeSliderPhoto, PlanUpgradeRequest, GiftCardRedemption, ContactMessage, NotificationItem, LiveTimeMeta, AdminSession, UserSession } from '../types/index.ts';
 import { api } from '../services/api.ts';
 import { DigitalIdCard } from '../components/DigitalIdCard.tsx';
 import { showToast } from '../services/toast.ts';
 import {
-  fetchAllCloudQueuesForAdmin,
-  fetchAllCloudUpgradesForAdmin,
-  fetchAllCloudUsersForAdmin,
-  getAdminFirebaseUser,
-  getGoogleAccessToken,
-  googleSignInForAdmin,
-  isVerifiedOwnerAdmin,
-  subscribeToAdminLiveUpgrades,
-  subscribeToAdminLiveUsers,
   subscribeToPlatformConfig,
   syncAdminDatasetToFirestore,
   updateUserStatusInFirestore,
 } from '../services/firebase.ts';
-import {
-  findOrCreateMasterSheet,
-  getMasterSheetUrl,
-  readMasterSheetRows,
-  syncUsersToMasterSheet,
-  updateUserStatusInSheet,
-  type SheetMemberRow,
-} from '../services/googleSheets.ts';
 import { CURATED_VIP_ROOM_NUMBERS, isVipFancyRoomNumber } from '../config/giftCatalog.ts';
 
 interface AdminViewProps {
@@ -156,16 +140,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const lastCloudAutoSyncAtRef = useRef<number>(0);
 
-  // Google Sheets & Firebase Owner Cloud Bridge State
-  const [googleConnected, setGoogleConnected] = useState<boolean>(() => isVerifiedOwnerAdmin());
-  const [googleEmail, setGoogleEmail] = useState<string>(() => getAdminFirebaseUser()?.email || '');
-  const [hasSheetsAccess, setHasSheetsAccess] = useState<boolean>(() => Boolean(getGoogleAccessToken()));
-  const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
-  const [sheetRows, setSheetRows] = useState<SheetMemberRow[]>([]);
-  const [sheetUrl, setSheetUrl] = useState<string | null>(() => getMasterSheetUrl());
-  const [sheetLoading, setSheetLoading] = useState(false);
-  const [sheetSyncing, setSheetSyncing] = useState(false);
-  const [sheetError, setSheetError] = useState<string | null>(null);
+  // Master Ledger Search & Filter State
   const [sheetSearch, setSheetSearch] = useState('');
   const [sheetStatusFilter, setSheetStatusFilter] = useState<'all' | 'pending' | 'active' | 'rejected'>('all');
 
@@ -558,12 +533,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       let mergedUsersList: UserProfile[] = data.users || [];
       try {
         const localBackups = api.getLocalBackupUsers();
-        const cloudUsers = isVerifiedOwnerAdmin()
-          ? await fetchAllCloudUsersForAdmin(true).catch(() => [])
-          : [];
-        const combinedBridge = [...cloudUsers, ...localBackups];
-        if (combinedBridge.length > 0) {
-          const importRes = await api.importCloudUsersToAdmin(adminPassword, combinedBridge);
+        if (localBackups.length > 0) {
+          const importRes = await api.importCloudUsersToAdmin(adminPassword, localBackups);
           if (importRes?.success && Array.isArray(importRes.users)) {
             mergedUsersList = importRes.users;
             setUsers(importRes.users);
@@ -579,41 +550,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
             );
           }
         }
-        if (isVerifiedOwnerAdmin()) {
-          const [cloudUpgrades, cloudQueues] = await Promise.all([
-            fetchAllCloudUpgradesForAdmin(true).catch(() => []),
-            fetchAllCloudQueuesForAdmin(true).catch(() => null),
-          ]);
-          if (Array.isArray(cloudUpgrades) && cloudUpgrades.length > 0) {
-            setPlanUpgrades(prev => {
-              const map = new Map(prev.map(x => [x.id, x]));
-              cloudUpgrades.forEach(x => {
-                if (x?.id && !map.has(x.id)) map.set(x.id, x);
-              });
-              return Array.from(map.values());
-            });
-          }
-          if (cloudQueues?.payouts?.length) {
-            setPayouts(prev => {
-              const map = new Map(prev.map(x => [x.id, x]));
-              cloudQueues.payouts.forEach((x: any) => {
-                if (x?.id && !map.has(x.id)) map.set(x.id, x);
-              });
-              return Array.from(map.values());
-            });
-          }
-          if (cloudQueues?.coinRecharges?.length) {
-            setCoinRecharges(prev => {
-              const map = new Map(prev.map(x => [x.id, x]));
-              cloudQueues.coinRecharges.forEach((x: any) => {
-                if (x?.id && !map.has(x.id)) map.set(x.id, x);
-              });
-              return Array.from(map.values());
-            });
-          }
-        }
       } catch (bridgeErr) {
-        console.warn('Cloud & local backup merge note:', bridgeErr);
+        console.warn('Local backup merge note:', bridgeErr);
       }
 
       const nowLabel = new Date().toLocaleTimeString('en-IN');
@@ -881,90 +819,67 @@ export const AdminView: React.FC<AdminViewProps> = ({
     });
   };
 
-  const loadGoogleSheetData = async (silent = false) => {
-    if (!getGoogleAccessToken()) {
-      setHasSheetsAccess(false);
-      return;
-    }
-    setHasSheetsAccess(true);
-    if (!silent) setSheetLoading(true);
-    setSheetError(null);
-    try {
-      const res = await readMasterSheetRows();
-      setSheetRows(res.rows);
-      setSheetUrl(res.spreadsheetUrl);
-    } catch (err: any) {
-      setSheetError(err?.message || 'Google Sheet लोड नहीं हो सकी। कृपया Google खाता री-कनेक्ट करें।');
-    } finally {
-      if (!silent) setSheetLoading(false);
-    }
-  };
-
-  const handleConnectGoogleAdmin = async () => {
-    setGoogleAuthBusy(true);
-    setSheetError(null);
-    try {
-      const res = await googleSignInForAdmin();
-      setGoogleConnected(res.isOwnerAdmin);
-      setGoogleEmail(res.user.email || '');
-      setHasSheetsAccess(Boolean(res.accessToken));
-      showToast(res.message, res.isOwnerAdmin ? 'success' : 'warning');
-      if (res.isOwnerAdmin) {
-        await loadAdminData(true);
-      }
-      if (res.accessToken) {
-        await findOrCreateMasterSheet();
-        await loadGoogleSheetData();
-      }
-    } catch (err: any) {
-      const msg = err?.message || 'Google Sign-In पूरा नहीं हो सका।';
-      setSheetError(msg);
-      showToast(msg, 'error');
-    } finally {
-      setGoogleAuthBusy(false);
-    }
-  };
-
-  const handleConfirmSyncUsersToSheet = () => {
-    if (!getGoogleAccessToken()) {
-      showToast('कृपया पहले "Connect Google & Auto-Create Sheet" बटन दबाएं!', 'warning');
-      return;
-    }
-    openActionModal({
-      title: 'Google Sheet में सभी मेंबर्स सिंक करें',
-      description: `क्या आप पुष्टि करते हैं कि आप ESP Platform के सभी ${users.length} रजिस्टर्ड मेंबर्स (New, Old, Approved, Pending व Rejected) का डेटा "ESP Members Master Sheet" में लिखना व अपडेट करना चाहते हैं?`,
-      confirmLabel: 'हाँ, Google Sheet सिंक करें',
-      variant: 'approve',
-      onConfirm: async () => {
-        setSheetSyncing(true);
-        setSheetError(null);
-        try {
-          const synced = await syncUsersToMasterSheet(users);
-          setSheetRows(synced.rows);
-          setSheetUrl(synced.spreadsheetUrl);
-          showToast(`✅ ${synced.totalSynced} मेंबर्स का डेटा Google Sheet में सेव हो गया!`, 'success');
-        } catch (err: any) {
-          const msg = err?.message || 'Google Sheet सिंक विफल रहा';
-          setSheetError(msg);
-          showToast(msg, 'error');
-        } finally {
-          setSheetSyncing(false);
-        }
-      },
-    });
+  const handleDownloadMasterCsv = () => {
+    const csvEscape = (val: unknown) => {
+      const str = String(val ?? '').replace(/\r?\n/g, ' ');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Row',
+      'User ID',
+      'Full Name',
+      'Username',
+      'Phone',
+      'Email',
+      'Account Type',
+      'Plan',
+      'Fee',
+      'UTR',
+      'Sponsor ID',
+      'Status',
+      'Rejection Reason',
+      'Balance',
+      'Coins',
+      'Host',
+      'Joined At',
+    ];
+    const rows = users.map((u, idx) => [
+      idx + 1,
+      u.userId,
+      u.fullName,
+      u.username ? `@${u.username}` : '',
+      u.phone || '',
+      u.email || '',
+      u.accountType || 'business',
+      u.chosenServiceCode || (u.accountType === 'gamer' ? 'GAMING' : 'EMO'),
+      u.joiningFee ?? 0,
+      u.paymentUtr || '',
+      u.sponsorId || '',
+      u.status || 'pending',
+      u.rejectionReason || '',
+      u.balance ?? 0,
+      u.coins ?? 0,
+      u.registeredFromHost || '',
+      u.createdAt || u.joiningDate || '',
+    ]);
+    const csvContent = [headers.map(csvEscape).join(','), ...rows.map(r => r.map(csvEscape).join(','))].join('\n');
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `esp-members-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(`✅ ${users.length} मेंबर्स की CSV फाइल डाउनलोड हो गई!`, 'success');
   };
 
   useEffect(() => {
     let cancelled = false;
     let unsubPlatformCfg: (() => void) | null = null;
-    let unsubCloudUsers: (() => void) | null = null;
-    let unsubCloudUpgrades: (() => void) | null = null;
 
     loadAdminData();
-
-    if (getGoogleAccessToken()) {
-      void loadGoogleSheetData(true);
-    }
 
     unsubPlatformCfg = subscribeToPlatformConfig(
       cfg => {
@@ -983,45 +898,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
       () => {}
     );
 
-    if (isVerifiedOwnerAdmin()) {
-      unsubCloudUsers = subscribeToAdminLiveUsers({
-        onUsersUpdate: async (cloudUsers, meta) => {
-          if (cancelled || !Array.isArray(cloudUsers) || cloudUsers.length === 0) return;
-          try {
-            const importRes = await api.importCloudUsersToAdmin(adminPassword, cloudUsers);
-            if (!cancelled && importRes?.success && Array.isArray(importRes.users)) {
-              setUsers(importRes.users);
-            }
-          } catch {}
-          if (!meta.isInitial && meta.newlyPendingBusiness.length > 0) {
-            meta.newlyPendingBusiness.forEach(u => {
-              showToast(
-                `☁️ लाइव क्लाउड रजिस्ट्रेशन: ${u.fullName} (${u.userId}) · ${u.chosenServiceCode || 'ESP'}`,
-                'warning',
-                'New Cloud Registration',
-                7000
-              );
-            });
-          }
-        },
-        onError: () => {},
-      });
-
-      unsubCloudUpgrades = subscribeToAdminLiveUpgrades({
-        onUpgradesUpdate: (cloudUpgrades) => {
-          if (cancelled || !Array.isArray(cloudUpgrades) || cloudUpgrades.length === 0) return;
-          setPlanUpgrades(prev => {
-            const map = new Map(prev.map(x => [x.id, x]));
-            cloudUpgrades.forEach((x: any) => {
-              if (x?.id && !map.has(x.id)) map.set(x.id, x);
-            });
-            return Array.from(map.values());
-          });
-        },
-        onError: () => {},
-      });
-    }
-
     const pollTimer = window.setInterval(() => {
       if (!cancelled) {
         void loadAdminData(true);
@@ -1032,10 +908,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       cancelled = true;
       window.clearInterval(pollTimer);
       if (unsubPlatformCfg) unsubPlatformCfg();
-      if (unsubCloudUsers) unsubCloudUsers();
-      if (unsubCloudUpgrades) unsubCloudUpgrades();
     };
-  }, [googleConnected]);
+  }, []);
 
   useEffect(() => {
     if (activeTab !== 'vip_rooms') return;
@@ -1521,22 +1395,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
           ...(newStatus === 'rejected' ? { rejectionReason, rejectedAt: new Date().toISOString() } : {}),
         }).catch(() => {});
 
-        if (getGoogleAccessToken()) {
-          void updateUserStatusInSheet(userId, newStatus, rejectionReason)
-            .then(ok => {
-              if (ok) {
-                setSheetRows(prev =>
-                  prev.map(r =>
-                    r.userId.toLowerCase() === userId.toLowerCase()
-                      ? { ...r, status: newStatus, rejectionReason: newStatus === 'rejected' ? rejectionReason : '' }
-                      : r
-                  )
-                );
-              }
-            })
-            .catch(() => {});
-        }
-
         showToast(
           newStatus === 'active'
             ? '✅ सदस्य सफलतापूर्वक Approve व Active हो गया!'
@@ -1916,33 +1774,26 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </span>
           <div className="min-w-0">
             <div className="font-bold text-[#212121] flex items-center flex-wrap gap-1.5">
-              <span>Multi-Device Cloud Directory Synced</span>
+              <span>Multi-Device Encrypted Cloud Directory Active</span>
               <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold tabular-nums">
                 {users.length} Members Loaded
               </span>
             </div>
             <p className="text-[10px] text-slate-500 truncate">
-              {googleConnected
-                ? 'Live Firestore + Google Sheets Connected (Owner Google Verified)'
-                : 'Encrypted Cloud Directory Active — Live Push Alerts व Google Sheets के लिए Owner Google कनेक्ट करें'}
+              Admin ID + Password Session Verified · Live Server &amp; GitHub Pages RSA Sync Active
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {!googleConnected ? (
-            <button
-              type="button"
-              onClick={handleConnectGoogleAdmin}
-              disabled={googleAuthBusy}
-              className="px-3 py-1.5 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white text-[11px] font-bold cursor-pointer disabled:opacity-60 transition shadow-2xs"
-            >
-              {googleAuthBusy ? 'Connecting...' : '🔗 Connect Owner Google Account'}
-            </button>
-          ) : (
-            <span className="px-2.5 py-1 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
-              ✅ Live Owner Sync Active
-            </span>
-          )}
+          <button
+            type="button"
+            onClick={handleRefreshAdminData}
+            disabled={cloudSyncing}
+            className="px-3 py-1.5 rounded-sm bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold cursor-pointer disabled:opacity-60 transition flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+            <span>{cloudSyncing ? 'Syncing...' : 'Sync & Refresh'}</span>
+          </button>
         </div>
       </div>
 
@@ -2133,12 +1984,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </button>
 
         <button
-          onClick={() => {
-            setActiveTab('google_sheets');
-            if (getGoogleAccessToken()) {
-              void loadGoogleSheetData();
-            }
-          }}
+          onClick={() => setActiveTab('google_sheets')}
           className={`px-3.5 py-2 rounded-sm transition cursor-pointer whitespace-nowrap flex items-center space-x-1.5 ${
             activeTab === 'google_sheets'
               ? 'bg-[#388e3c] text-white'
@@ -2146,7 +1992,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           }`}
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>📊 Google Sheets ({sheetRows.length || users.length})</span>
+          <span>📊 Master Ledger &amp; CSV ({users.length})</span>
         </button>
 
         <button
@@ -5787,40 +5633,29 @@ export const AdminView: React.FC<AdminViewProps> = ({
         );
       })()}
 
-      {/* ===================== TAB: GOOGLE SHEETS LIVE CONTROL & SYNC ===================== */}
+      {/* ===================== TAB: MASTER LEDGER & CSV EXPORT ===================== */}
       {activeTab === 'google_sheets' && (() => {
         const sq = sheetSearch.toLowerCase().trim();
-        const displayList = sheetRows.length > 0
-          ? sheetRows.map(r => {
-              const liveUser = users.find(u => u.userId.toLowerCase() === r.userId.toLowerCase());
-              return {
-                ...r,
-                status: liveUser?.status || r.status || 'pending',
-                rejectionReason: liveUser?.rejectionReason || r.rejectionReason || '',
-                balance: liveUser ? String(liveUser.balance ?? 0) : r.balance,
-                coins: liveUser ? String(liveUser.coins ?? 0) : r.coins,
-              };
-            })
-          : users.map((u, i) => ({
-              rowNumber: i + 2,
-              userId: u.userId,
-              fullName: u.fullName,
-              username: u.username ? `@${u.username}` : '',
-              phone: u.phone || '',
-              email: u.email || '',
-              plan: u.chosenServiceCode || (u.accountType === 'gamer' ? 'GAMING' : 'EMO'),
-              fee: String(u.joiningFee ?? 0),
-              paymentUtr: u.paymentUtr || '',
-              sponsorId: u.sponsorId || '',
-              accountType: u.accountType || 'business',
-              status: u.status || 'pending',
-              rejectionReason: u.rejectionReason || '',
-              balance: String(u.balance ?? 0),
-              coins: String(u.coins ?? 0),
-              registeredHost: u.registeredFromHost || '',
-              joinedAt: u.createdAt || u.joiningDate || '',
-              updatedAt: u.updatedAt || '',
-            }));
+        const displayList = users.map((u, i) => ({
+          rowNumber: i + 1,
+          userId: u.userId,
+          fullName: u.fullName,
+          username: u.username ? `@${u.username}` : '',
+          phone: u.phone || '',
+          email: u.email || '',
+          plan: u.chosenServiceCode || (u.accountType === 'gamer' ? 'GAMING' : 'EMO'),
+          fee: String(u.joiningFee ?? 0),
+          paymentUtr: u.paymentUtr || '',
+          sponsorId: u.sponsorId || '',
+          accountType: u.accountType || 'business',
+          status: u.status || 'pending',
+          rejectionReason: u.rejectionReason || '',
+          balance: String(u.balance ?? 0),
+          coins: String(u.coins ?? 0),
+          registeredHost: u.registeredFromHost || '',
+          joinedAt: u.createdAt || u.joiningDate || '',
+          updatedAt: u.updatedAt || '',
+        }));
 
         const filteredSheetRows = displayList.filter(r => {
           const matchesStatus = sheetStatusFilter === 'all' || r.status.toLowerCase() === sheetStatusFilter;
@@ -5842,81 +5677,34 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <div className="space-y-1">
                   <h3 className="text-sm sm:text-base font-black text-[#212121] flex items-center gap-2">
                     <FileSpreadsheet className="w-5 h-5 text-[#388e3c]" />
-                    <span>ESP Members Master Google Sheet (Live Approve / Reject &amp; Zero Data Loss)</span>
+                    <span>ESP Members Master Ledger (Live Approve / Reject &amp; CSV Export)</span>
                   </h3>
                   <p className="text-xs text-slate-600">
-                    सभी नए-पुराने और Rejected मेंबर्स का पूरा डेटा Google Sheet और Cloud Firestore में सुरक्षित सेव रहता है। आप यहीं से हर यूज़र को Approve या Reject (कारण सहित) कर सकते हैं।
+                    सभी नए-पुराने और Rejected मेंबर्स का पूरा डेटा Encrypted Cloud Directory में सुरक्षित सेव रहता है। आप यहीं से हर यूज़र को Approve, Reject या CSV डाउनलोड कर सकते हैं।
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={googleAuthBusy}
-                    onClick={handleConnectGoogleAdmin}
-                    className="px-3.5 py-2 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    disabled={cloudSyncing}
+                    onClick={handleRefreshAdminData}
+                    className="px-3 py-2 rounded-sm bg-[#f1f3f6] hover:bg-slate-200 border border-slate-300 text-[#212121] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>
-                      {googleAuthBusy
-                        ? 'Connecting...'
-                        : hasSheetsAccess
-                        ? 'Owner Google Connected'
-                        : 'Connect Google & Auto-Create Sheet'}
-                    </span>
+                    <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                    <span>{cloudSyncing ? 'Syncing...' : 'Refresh Ledger'}</span>
                   </button>
 
-                  {hasSheetsAccess && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={sheetLoading}
-                        onClick={() => loadGoogleSheetData()}
-                        className="px-3 py-2 rounded-sm bg-[#f1f3f6] hover:bg-slate-200 border border-slate-300 text-[#212121] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
-                        <span>Refresh Sheet</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={sheetSyncing}
-                        onClick={handleConfirmSyncUsersToSheet}
-                        className="px-3.5 py-2 rounded-sm bg-[#388e3c] hover:bg-[#2e7d32] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{sheetSyncing ? 'Syncing Sheet...' : `Sync All (${users.length}) to Sheet`}</span>
-                      </button>
-                    </>
-                  )}
-
-                  {sheetUrl && (
-                    <a
-                      href={sheetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-2 rounded-sm bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1.5"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open Google Sheet</span>
-                    </a>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadMasterCsv}
+                    className="px-3.5 py-2 rounded-sm bg-[#388e3c] hover:bg-[#2e7d32] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download CSV ({users.length})</span>
+                  </button>
                 </div>
               </div>
-
-              {sheetError && (
-                <div className="p-3 rounded-sm bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
-                  {sheetError}
-                </div>
-              )}
-
-              {!hasSheetsAccess && (
-                <div className="p-3 rounded-sm bg-amber-50 border border-amber-200 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <span>
-                    असली Google Sheet ऑटो-जेनरेट करने और लाइव सिंक करने के लिए <strong>&quot;Connect Google &amp; Auto-Create Sheet&quot;</strong> पर क्लिक करें। नीचे अभी लाइव डेटाबेस प्रीव्यू दिख रहा है।
-                  </span>
-                </div>
-              )}
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                 <div className="relative w-full sm:w-80">
@@ -6005,8 +5793,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                 type="button"
                                 onClick={() =>
                                   openActionModal({
-                                    title: `Sheet से Approve करें · ${row.fullName}`,
-                                    description: `क्या आप ${row.userId} (${row.fullName}) को Approve कर सक्रिय करना चाहते हैं? यह बदलाव डेटाबेस और Google Sheet दोनों में सेव होगा।`,
+                                    title: `Master Ledger से Approve करें · ${row.fullName}`,
+                                    description: `क्या आप ${row.userId} (${row.fullName}) को Approve कर सक्रिय करना चाहते हैं? यह बदलाव लाइव डेटाबेस और Encrypted Cloud Directory दोनों में सेव होगा।`,
                                     confirmLabel: 'Approve करें',
                                     variant: 'approve',
                                     onConfirm: async () => {
@@ -6035,7 +5823,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     {filteredSheetRows.length === 0 && (
                       <tr>
                         <td colSpan={7} className="py-6 text-center text-xs text-slate-500">
-                          Sheet में कोई रिकॉर्ड नहीं मिला।
+                          Master Ledger में कोई रिकॉर्ड नहीं मिला।
                         </td>
                       </tr>
                     )}

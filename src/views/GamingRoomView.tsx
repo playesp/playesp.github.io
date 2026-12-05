@@ -2108,7 +2108,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
       });
       rzp.open();
     } catch (err: any) {
-      setRechargeError(err?.message || 'ऑटोमेटेड भुगतान प्रारंभ नहीं हो सका। कृपया नीचे QR/UTR उपयोग करें।');
+    } finally {
       setIsGatewayPaying(false);
     }
   };
@@ -3355,11 +3355,11 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                       </p>
                     </div>
                   ) : (
-                    <div className="mt-3 px-3 py-2 rounded-md bg-blue-50/70 border border-blue-200 flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-[#2874f0]">
-                        ✓ Manual UTR Verification Active
+                    <div className="mt-3 px-3 py-2 rounded-md bg-emerald-50/80 border border-emerald-200 flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-emerald-700">
+                        ✓ Direct Zero-Fee UPI QR & UTR Active
                       </span>
-                      <span className="text-[10px] text-slate-600">
+                      <span className="text-[10px] text-emerald-700 font-medium">
                         QR स्कैन + 12-अंक UTR + स्क्रीनशॉट
                       </span>
                     </div>

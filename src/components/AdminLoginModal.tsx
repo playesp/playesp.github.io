@@ -1,18 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Lock, X, Monitor, LogOut, RefreshCw, ShieldCheck, FileSpreadsheet, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { Lock, X, Monitor, LogOut, RefreshCw, Eye, EyeOff, KeyRound, UserCheck, ShieldCheck } from 'lucide-react';
 import { api } from '../services/api.ts';
-import {
-  getAdminFirebaseUser,
-  getGoogleAccessToken,
-  googleSignInForAdmin,
-  isVerifiedOwnerAdmin,
-} from '../services/firebase.ts';
 import type { AdminSession } from '../types/index.ts';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAdminLoginSuccess: (password: string, adminToken?: string) => void;
+  onAdminLoginSuccess: (password: string, adminToken?: string, adminId?: string) => void;
 }
 
 export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
@@ -20,27 +14,22 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   onClose,
   onAdminLoginSuccess,
 }) => {
+  const [adminId, setAdminId] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [googleStatusMsg, setGoogleStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [conflictSessions, setConflictSessions] = useState<AdminSession[] | null>(null);
   const [maxDevices, setMaxDevices] = useState(4);
-
-  const firebaseAdminUser = getAdminFirebaseUser();
-  const isOwnerConnected = isVerifiedOwnerAdmin();
-  const hasSheetsToken = Boolean(getGoogleAccessToken());
 
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
     setConflictSessions(null);
-    setGoogleStatusMsg(null);
+    setAdminId('');
     setPassword('');
     setConfirmPassword('');
     let active = true;
@@ -63,25 +52,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleGoogleAdminConnect = async () => {
-    setGoogleLoading(true);
-    setErrorMsg(null);
-    setGoogleStatusMsg(null);
-    try {
-      const res = await googleSignInForAdmin();
-      setGoogleStatusMsg(res.message);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Google Admin लॉगिन पूरा नहीं हो सका। कृपया पॉपअप अनुमति जांचें।');
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
   const handleBootstrapSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPass = password.trim();
     if (cleanPass.length < 6) {
-      setErrorMsg('एडमिन मास्टर पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
+      setErrorMsg('एडमिन पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।');
       return;
     }
     if (cleanPass !== confirmPassword.trim()) {
@@ -93,7 +68,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     try {
       const res = await api.bootstrapAdminPassword(cleanPass);
       if (res.success) {
-        onAdminLoginSuccess(cleanPass, res.adminToken);
+        onAdminLoginSuccess(cleanPass, res.adminToken, res.adminId || '');
         onClose();
       } else {
         setErrorMsg(res.message || 'एडमिन पासवर्ड सेट नहीं हो सका');
@@ -106,20 +81,29 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   };
 
   const attemptAdminLogin = async (opts?: { replaceSessionId?: string; replaceOldestDevice?: boolean }) => {
-    if (!password.trim()) {
-      setErrorMsg('कृपया एडमिन मास्टर पासवर्ड दर्ज करें');
+    const cleanId = adminId.trim();
+    const cleanPass = password.trim();
+    if (!cleanId) {
+      setErrorMsg('कृपया अपनी Admin ID दर्ज करें');
+      return;
+    }
+    if (!cleanPass) {
+      setErrorMsg('कृपया एडमिन पासवर्ड दर्ज करें');
       return;
     }
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await api.adminLogin(password.trim(), opts);
+      const res = await api.adminLogin(cleanPass, {
+        adminId: cleanId,
+        ...opts,
+      });
       if (res.success) {
         setConflictSessions(null);
-        onAdminLoginSuccess(password.trim(), res.adminToken);
+        onAdminLoginSuccess(cleanPass, res.adminToken, res.adminId || cleanId);
         onClose();
       } else {
-        setErrorMsg('अमान्य एडमिन सुरक्षा कुंजी (Invalid Master Key)');
+        setErrorMsg('गलत Admin ID या Password! कृपया विवरण दोबारा जांचें।');
       }
     } catch (err: any) {
       if (err?.code === 'DEVICE_LIMIT_REACHED' && Array.isArray(err.activeSessions)) {
@@ -128,7 +112,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         setErrorMsg(err.message || 'Admin Panel पहले से 4 डिवाइसेस में लॉगिन है।');
       } else {
         setConflictSessions(null);
-        setErrorMsg(err?.message || 'अमान्य एडमिन सुरक्षा कुंजी (Invalid Master Key)');
+        setErrorMsg(err?.message || 'गलत Admin ID या Password!');
       }
     } finally {
       setLoading(false);
@@ -162,59 +146,20 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             {needsSetup ? <KeyRound className="w-6 h-6" /> : <Lock className="w-6 h-6" />}
           </div>
           <h2 className="text-lg font-bold text-[#212121]">
-            {needsSetup ? 'Set Admin Master Password' : 'ESP Multi-Device Admin Access'}
+            {needsSetup ? 'Set Admin Security Password' : 'ESP Admin Access'}
           </h2>
           <p className="text-xs text-slate-500">
             {needsSetup
-              ? 'First-time security setup · Encrypted with $scrypt$ on server'
-              : `Up to ${maxDevices} Admin devices · Cloud Firestore & Google Sheets Sync`}
+              ? 'First-time security setup'
+              : `Authorized Admin Verification · Up to ${maxDevices} Devices`}
           </p>
         </div>
 
-        {/* Google Owner Sign-In for Live Cross-Domain Cloud & Sheets */}
-        <div className="p-3.5 rounded-lg bg-[#f5f8ff] border border-blue-200 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-[#212121] flex items-center gap-1.5">
-              <FileSpreadsheet className="w-4 h-4 text-[#388e3c]" />
-              <span>Google Cloud &amp; Sheets Sync</span>
-            </span>
-            <span className={`text-[11px] font-semibold ${isOwnerConnected ? 'text-emerald-700' : 'text-slate-500'}`}>
-              {isOwnerConnected ? (hasSheetsToken ? 'Cloud + Sheets Ready' : 'Cloud Ready') : 'Optional'}
-            </span>
-          </div>
-
-          {isOwnerConnected && firebaseAdminUser && (
-            <p className="text-[11px] text-emerald-700 font-semibold">
-              Connected: <span className="font-bold">Verified Owner Google Account</span>
-            </p>
-          )}
-
-          <button
-            type="button"
-            disabled={googleLoading}
-            onClick={handleGoogleAdminConnect}
-            className="w-full min-h-[44px] py-2.5 px-3 rounded-lg text-xs font-bold bg-white hover:bg-slate-50 text-[#212121] border border-slate-300 shadow-2xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-              <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.14H1.03v3.14C3.05 21.18 7.21 24 12 24Z" />
-              <path fill="#FBBC05" d="M5.03 14.03c-.25-.74-.39-1.54-.39-2.36s.14-1.62.39-2.36V6.17H1.03C.37 7.49 0 8.96 0 10.67s.37 3.18 1.03 4.5l4-1.14Z" />
-              <path fill="#EA4335" d="M12 4.75c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.82 1.03 6.83l4 3.14c.98-2.95 3.73-5.22 6.97-5.22Z" />
-            </svg>
-            <span className="truncate">
-              {googleLoading
-                ? 'Connecting Google Account...'
-                : isOwnerConnected && hasSheetsToken
-                ? 'Reconnect Google Sheets & Cloud'
-                : 'Sign in with Owner Google Account'}
-            </span>
-          </button>
-
-          {googleStatusMsg && (
-            <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1.5">
-              {googleStatusMsg}
-            </p>
-          )}
+        <div className="p-3 rounded-lg bg-[#f5f8ff] border border-blue-200 flex items-center gap-2.5 text-xs text-slate-700">
+          <ShieldCheck className="w-4 h-4 text-[#2874f0] shrink-0" />
+          <span>
+            अधिकृत एडमिन आईडी और सुरक्षा पासवर्ड दर्ज करके पैनल अनलॉक करें।
+          </span>
         </div>
 
         {errorMsg && (
@@ -267,16 +212,16 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         ) : needsSetup ? (
           <form onSubmit={handleBootstrapSubmit} className="space-y-4">
             <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-              कोई एडमिन मास्टर पासवर्ड सेट नहीं है। पहली बार सेटअप के लिए अपना नया सुरक्षित पासवर्ड बनाएं (कम से कम 6 अक्षर)।
+              कोई एडमिन पासवर्ड सेट नहीं है। पहली बार सेटअप के लिए अपना नया सुरक्षित पासवर्ड बनाएं (कम से कम 6 अक्षर)।
             </div>
             <div>
               <label className="text-xs font-semibold text-[#212121] block mb-1.5">
-                New Admin Master Password
+                New Admin Security Password
               </label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
-                  placeholder="Create master password (min 6 chars)"
+                  placeholder="Create admin password (min 6 chars)"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   className="w-full min-h-[44px] bg-[#f9fafb] border border-slate-300 focus:border-[#2874f0] rounded-lg pl-3.5 pr-12 py-2.5 text-sm text-[#212121] outline-none"
@@ -295,11 +240,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             </div>
             <div>
               <label className="text-xs font-semibold text-[#212121] block mb-1.5">
-                Confirm Master Password
+                Confirm Admin Password
               </label>
               <input
                 type={showPassword ? 'text' : 'password'}
-                placeholder="Re-enter master password"
+                placeholder="Re-enter admin password"
                 value={confirmPassword}
                 onChange={e => setConfirmPassword(e.target.value)}
                 className="w-full min-h-[44px] bg-[#f9fafb] border border-slate-300 focus:border-[#2874f0] rounded-lg px-3.5 py-2.5 text-sm text-[#212121] outline-none"
@@ -312,24 +257,45 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               disabled={loading || password.trim().length < 6 || confirmPassword.trim().length < 6}
               className="w-full min-h-[48px] py-2.5 rounded-lg text-sm font-bold text-white bg-[#fb641b] hover:bg-[#e8550f] transition shadow-2xs cursor-pointer disabled:opacity-50"
             >
-              {loading ? 'Setting Up Security...' : 'Save Master Key & Enter Admin'}
+              {loading ? 'Setting Up Security...' : 'Save Password & Enter Admin'}
             </button>
           </form>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="text-xs font-semibold text-[#212121] block mb-1.5">
-                Admin Master Password
+              <label htmlFor="admin-login-id" className="text-xs font-semibold text-[#212121] block mb-1.5">
+                Admin Login ID
+              </label>
+              <div className="relative">
+                <UserCheck className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="admin-login-id"
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Enter Admin ID"
+                  value={adminId}
+                  onChange={e => setAdminId(e.target.value)}
+                  className="w-full min-h-[44px] bg-[#f9fafb] border border-slate-300 focus:border-[#2874f0] rounded-lg pl-10 pr-3.5 py-2.5 text-sm text-[#212121] outline-none"
+                  required
+                  autoFocus
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="admin-login-password" className="text-xs font-semibold text-[#212121] block mb-1.5">
+                Admin Password
               </label>
               <div className="relative">
                 <input
+                  id="admin-login-password"
                   type={showPassword ? 'text' : 'password'}
-                  placeholder="Enter secure master key"
+                  autoComplete="current-password"
+                  placeholder="Enter admin password"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   className="w-full min-h-[44px] bg-[#f9fafb] border border-slate-300 focus:border-[#2874f0] rounded-lg pl-3.5 pr-12 py-2.5 text-sm text-[#212121] outline-none"
                   required
-                  autoFocus
                 />
                 <button
                   type="button"
@@ -344,10 +310,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
             <button
               type="submit"
-              disabled={loading || !password.trim()}
+              disabled={loading || !adminId.trim() || !password.trim()}
               className="w-full min-h-[48px] py-2.5 rounded-lg text-sm font-bold text-white bg-[#2874f0] hover:bg-[#1e60d5] transition shadow-2xs cursor-pointer disabled:opacity-50"
             >
-              {loading ? 'Verifying Key...' : 'Unlock Admin Panel'}
+              {loading ? 'Verifying Admin Credentials...' : 'Login to Admin Panel'}
             </button>
           </form>
         )}

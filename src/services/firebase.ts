@@ -1698,6 +1698,29 @@ export async function restoreAdminDirectoryFromCloud(adminPassword: string): Pro
     }
     const parsed = JSON.parse(combinedJson);
     if (!parsed || !Array.isArray(parsed.users)) return null;
+
+    // Cryptographically prove the decrypted directory originated from the genuine ESP server
+    const intake = await fetchPublicIntakeKeyFromCloud(false).catch(() => null);
+    if (intake?.publicKeyJwk && parsed.adminIntakePrivateKeyJwk) {
+      const pub = intake.publicKeyJwk;
+      const priv = parsed.adminIntakePrivateKeyJwk;
+      if (!priv.n || !pub.n || String(priv.n) !== String(pub.n) || String(priv.e || '') !== String(pub.e || '')) {
+        return null;
+      }
+      try {
+        const pubKey = await crypto.subtle.importKey('jwk', pub, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+        const privKey = await crypto.subtle.importKey('jwk', priv, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
+        const challenge = crypto.getRandomValues(new Uint8Array(16));
+        const enc = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, pubKey, challenge);
+        const dec = new Uint8Array(await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privKey, enc));
+        if (dec.length !== challenge.length || dec.some((b, i) => b !== challenge[i])) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
+
     return {
       success: true,
       ...parsed,

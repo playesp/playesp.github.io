@@ -166,12 +166,16 @@ function makeJsonResponse(data: any, status = 200): Response {
 function withSessionHeader(init?: RequestInit): RequestInit {
   const token = safeGetStorageItem(SESSION_TOKEN_KEY);
   const adminToken = safeGetStorageItem(ADMIN_SESSION_TOKEN_KEY);
+  const adminId = inMemoryAdminId;
   const headers = new Headers(init?.headers || {});
   if (token && !headers.has('x-session-token')) {
     headers.set('x-session-token', token);
   }
   if (adminToken && !headers.has('x-admin-token')) {
     headers.set('x-admin-token', adminToken);
+  }
+  if (adminId && !headers.has('x-admin-id')) {
+    headers.set('x-admin-id', adminId);
   }
   return {
     ...(init || {}),
@@ -226,7 +230,7 @@ async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
 
   // Offline / Local emergency fallback (never triggered while shared server responds)
   try {
-    return makeJsonResponse(handleStaticApiRequest(input, init));
+    return makeJsonResponse(handleStaticApiRequest(input, requestInit));
   } catch {
     throw new Error('Network error');
   }
@@ -237,11 +241,13 @@ const SESSION_TOKEN_KEY = 'esp_session_token';
 const USERS_BACKUP_KEY = 'esp_users_backup_v1';
 const SESSION_ADMIN_KEY = 'esp_admin_logged';
 const ADMIN_PASS_KEY = 'esp_admin_pass';
+const ADMIN_ID_KEY = 'esp_admin_id';
 const ADMIN_SESSION_TOKEN_KEY = 'esp_admin_session_token';
 const CLIENT_DEVICE_ID_KEY = 'esp_device_id';
 
 const inMemoryVaultSecrets = new Map<string, string>();
 let inMemoryAdminPass = '';
+let inMemoryAdminId = '';
 
 function rememberVaultSecret(userId: string | undefined, secret?: string) {
   if (!userId || !secret) return;
@@ -912,19 +918,29 @@ export const api = {
     return inMemoryAdminPass;
   },
 
+  getStoredAdminId(): string {
+    return inMemoryAdminId;
+  },
+
   getStoredAdminToken(): string {
     return safeGetStorageItem(ADMIN_SESSION_TOKEN_KEY);
   },
 
-  setStoredAdmin(isAdmin: boolean, password = '', adminToken?: string) {
+  setStoredAdmin(isAdmin: boolean, password = '', adminToken?: string, adminId?: string) {
     try {
       localStorage.removeItem(ADMIN_PASS_KEY);
+      localStorage.removeItem(ADMIN_ID_KEY);
       if (isAdmin) {
         if (password) inMemoryAdminPass = password;
+        const cleanAdminId = String(adminId || '').trim();
+        if (cleanAdminId) {
+          inMemoryAdminId = cleanAdminId;
+        }
         localStorage.setItem(SESSION_ADMIN_KEY, 'true');
         if (adminToken) localStorage.setItem(ADMIN_SESSION_TOKEN_KEY, adminToken);
       } else {
         inMemoryAdminPass = '';
+        inMemoryAdminId = '';
         localStorage.removeItem(SESSION_ADMIN_KEY);
         localStorage.removeItem(ADMIN_SESSION_TOKEN_KEY);
       }
@@ -1027,6 +1043,60 @@ export const api = {
     if (!data.success) throw new Error(data.message || 'Failed to add service');
     if (Array.isArray(data.services)) {
       await pushPlatformConfigToFirestore(undefined, data.services).catch(() => false);
+    }
+    return data;
+  },
+
+  async getPaymentGatewayStatus(): Promise<{
+    success: boolean;
+    automatedEnabled: boolean;
+    keyId: string;
+    provider: string;
+    fallbackMode: string;
+  }> {
+    try {
+      const res = await apiFetch('/api/payments/gateway-status');
+      const data = await res.json();
+      return {
+        success: Boolean(data?.success),
+        automatedEnabled: Boolean(data?.automatedEnabled),
+        keyId: String(data?.keyId || ''),
+        provider: String(data?.provider || 'razorpay'),
+        fallbackMode: String(data?.fallbackMode || 'manual_utr'),
+      };
+    } catch {
+      return { success: false, automatedEnabled: false, keyId: '', provider: 'razorpay', fallbackMode: 'manual_utr' };
+    }
+  },
+
+  async createAutomatedPaymentOrder(userId: string, packId: string, purpose: 'coin_recharge' = 'coin_recharge') {
+    const res = await apiFetch('/api/payments/create-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, packId, purpose }),
+    });
+    return await res.json();
+  },
+
+  async verifyAutomatedPaymentOrder(payload: {
+    userId: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }) {
+    const res = await apiFetch('/api/payments/verify-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || 'पेमेंट सत्यापन असफल रहा।');
+    if (data.order) void pushCoinRechargeToCloud(data.order).catch(() => {});
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserToFirestore(data.user, true).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
     }
     return data;
   },
@@ -1826,8 +1896,12 @@ export const api = {
 
   async getAdminOverview(adminPassword: string) {
     const effectivePass = String(adminPassword || this.getStoredAdminPass() || '').trim();
+    const effectiveId = this.getStoredAdminId();
     const res = await apiFetch('/api/admin/overview', {
-      headers: { 'x-admin-password': effectivePass },
+      headers: {
+        'x-admin-password': effectivePass,
+        ...(effectiveId ? { 'x-admin-id': effectiveId } : {}),
+      },
     });
     let data = await res.json();
     if (!data.success) throw new Error(data.message || 'Admin authentication failed');
@@ -1838,9 +1912,11 @@ export const api = {
       sameOriginStaticDetected ||
       !Array.isArray(data.users) ||
       data.users.length <= 2;
-    if (isOfflineOrSmall && effectivePass) {
+    if (isOfflineOrSmall) {
       try {
-        const dir = await restoreAdminDirectoryFromCloud(effectivePass);
+        const dir = effectivePass
+          ? await restoreAdminDirectoryFromCloud(effectivePass).catch(() => null)
+          : null;
         if (dir && Array.isArray(dir.users) && dir.users.length > 0) {
           if (dir.adminIntakePrivateKeyJwk) {
             inMemoryAdminIntakePrivateKeyJwk = dir.adminIntakePrivateKeyJwk;
@@ -1854,8 +1930,10 @@ export const api = {
             headers: {
               'Content-Type': 'application/json',
               'x-admin-password': effectivePass,
+              ...(effectiveId ? { 'x-admin-id': effectiveId } : {}),
             },
             body: JSON.stringify({
+              adminId: effectiveId || undefined,
               adminPassword: effectivePass,
               seedFromVerifiedCloudDir: true,
               users: combinedUsers,
@@ -1873,12 +1951,44 @@ export const api = {
             }),
           }).catch(() => null);
           const refreshedRes = await apiFetch('/api/admin/overview', {
-            headers: { 'x-admin-password': effectivePass },
+            headers: {
+              'x-admin-password': effectivePass,
+              ...(effectiveId ? { 'x-admin-id': effectiveId } : {}),
+            },
           });
           const refreshedData = await refreshedRes.json();
           if (refreshedData?.success) {
             data = refreshedData;
           }
+        } else if (inMemoryAdminIntakePrivateKeyJwk) {
+          const sealedUsers = await pullSealedRegistrationsForAdmin(inMemoryAdminIntakePrivateKeyJwk).catch(() => []);
+          if (sealedUsers.length > 0) {
+            await apiFetch('/api/admin/import-cloud-users', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-admin-password': effectivePass,
+                ...(effectiveId ? { 'x-admin-id': effectiveId } : {}),
+              },
+              body: JSON.stringify({
+                adminId: effectiveId || undefined,
+                adminPassword: effectivePass,
+                users: sealedUsers,
+              }),
+            }).catch(() => null);
+            const refreshedRes = await apiFetch('/api/admin/overview', {
+              headers: {
+                'x-admin-password': effectivePass,
+                ...(effectiveId ? { 'x-admin-id': effectiveId } : {}),
+              },
+            });
+            const refreshedData = await refreshedRes.json();
+            if (refreshedData?.success) {
+              data = refreshedData;
+            }
+          }
+        } else if (!Array.isArray(data.users) || data.users.length <= 2) {
+          await this.hydratePublicDirectoryFromCloud().catch(() => false);
         }
       } catch {
         // non-fatal cloud directory hydrate fallback
@@ -2296,60 +2406,6 @@ export const api = {
     if (!data.success) throw new Error(data.message || data.error || 'Recharge failed');
     const order = data.order || data.recharge;
     if (order) void pushCoinRechargeToCloud(order).catch(() => {});
-    if (data.user) {
-      this.setStoredUser(data.user);
-      void syncUserToFirestore(data.user, true).catch(() => {});
-      const vaultPass = resolvePasswordForUser(data.user);
-      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
-    }
-    return data;
-  },
-
-  async getPaymentGatewayStatus(): Promise<{
-    success: boolean;
-    automatedEnabled: boolean;
-    keyId: string;
-    provider: string;
-    fallbackMode: string;
-  }> {
-    try {
-      const res = await apiFetch('/api/payments/gateway-status');
-      const data = await res.json();
-      return {
-        success: Boolean(data?.success),
-        automatedEnabled: Boolean(data?.automatedEnabled),
-        keyId: String(data?.keyId || ''),
-        provider: String(data?.provider || 'razorpay'),
-        fallbackMode: String(data?.fallbackMode || 'manual_utr'),
-      };
-    } catch {
-      return { success: false, automatedEnabled: false, keyId: '', provider: 'razorpay', fallbackMode: 'manual_utr' };
-    }
-  },
-
-  async createAutomatedPaymentOrder(userId: string, packId: string, purpose: 'coin_recharge' = 'coin_recharge') {
-    const res = await apiFetch('/api/payments/create-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, packId, purpose }),
-    });
-    return await res.json();
-  },
-
-  async verifyAutomatedPaymentOrder(payload: {
-    userId: string;
-    razorpay_order_id: string;
-    razorpay_payment_id: string;
-    razorpay_signature: string;
-  }) {
-    const res = await apiFetch('/api/payments/verify-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.message || 'पेमेंट सत्यापन असफल रहा।');
-    if (data.order) void pushCoinRechargeToCloud(data.order).catch(() => {});
     if (data.user) {
       this.setStoredUser(data.user);
       void syncUserToFirestore(data.user, true).catch(() => {});
@@ -4570,25 +4626,25 @@ export const api = {
   },
 
   // ---------------- Multi-Device Admin Panel Auth & Device Controls (Max 4 Admin Devices) ----------------
-  async getAdminAuthStatus(): Promise<{ success: boolean; needsSetup: boolean; maxDevices: number }> {
+  async getAdminAuthStatus(): Promise<{ success: boolean; needsSetup: boolean; hasAdminAccount?: boolean; maxDevices: number }> {
     try {
       const res = await apiFetch('/api/admin/auth/status');
       const data = await res.json();
       if (data?.needsSetup) {
         const intake = await fetchPublicIntakeKeyFromCloud(true).catch(() => null);
-        if (intake?.hasAdminPassword) {
-          return { ...data, needsSetup: false };
+        if (intake?.hasAdminPassword || Number(intake?.userCount || 0) > 1) {
+          return { ...data, needsSetup: false, hasAdminAccount: true };
         }
       }
       return data;
     } catch {
-      return { success: true, needsSetup: false, maxDevices: 4 };
+      return { success: true, needsSetup: false, hasAdminAccount: true, maxDevices: 4 };
     }
   },
 
   async bootstrapAdminPassword(
     newPassword: string
-  ): Promise<{ success: boolean; adminToken?: string; message?: string; activeSessions?: AdminSession[]; maxDevices?: number }> {
+  ): Promise<{ success: boolean; adminToken?: string; adminId?: string; message?: string; activeSessions?: AdminSession[]; maxDevices?: number }> {
     const deviceInfo = detectClientDevice();
     const res = await apiFetch('/api/admin/auth/bootstrap', {
       method: 'POST',
@@ -4601,17 +4657,20 @@ export const api = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.message || 'Admin पासवर्ड सेट नहीं हो सका');
-    this.setStoredAdmin(true, newPassword, data.adminToken);
+    this.setStoredAdmin(true, newPassword, data.adminToken, data.adminId || '');
     return data;
   },
 
   async adminLogin(
     adminPassword: string,
-    opts?: { replaceSessionId?: string; replaceOldestDevice?: boolean }
-  ): Promise<{ success: boolean; adminToken: string; activeSessions: AdminSession[]; maxDevices: number }> {
+    opts?: { adminId?: string; replaceSessionId?: string; replaceOldestDevice?: boolean }
+  ): Promise<{ success: boolean; adminToken: string; adminId?: string; adminName?: string; activeSessions: AdminSession[]; maxDevices: number }> {
+    const cleanPass = String(adminPassword || '').trim();
+    const cleanAdminId = String(opts?.adminId || '').trim();
     const deviceInfo = detectClientDevice();
     const loginReqBody = JSON.stringify({
-      adminPassword,
+      ...(cleanAdminId ? { adminId: cleanAdminId } : {}),
+      adminPassword: cleanPass,
       deviceId: deviceInfo.deviceId,
       deviceInfo,
       replaceSessionId: opts?.replaceSessionId,
@@ -4619,7 +4678,10 @@ export const api = {
     });
     const res = await apiFetch('/api/admin/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(cleanAdminId ? { 'x-admin-id': cleanAdminId } : {}),
+      },
       body: loginReqBody,
     });
     let data = await res.json();
@@ -4631,51 +4693,74 @@ export const api = {
       throw err;
     }
 
-    // If local/offline fallback on Device 2 or GitHub Pages didn't have master password hash yet, decrypt encrypted Admin Directory from Firestore using the entered password!
+    // On GitHub Pages / 2nd device fallback, decrypt the RSA-verified Admin Directory from Firestore using the entered password!
+    let customCloudHint = '';
     if (!data.success) {
-      const dir = await restoreAdminDirectoryFromCloud(adminPassword).catch(() => null);
+      const dir = await restoreAdminDirectoryFromCloud(cleanPass).catch(() => null);
       if (dir && Array.isArray(dir.users) && dir.users.length > 0) {
-        if (dir.adminIntakePrivateKeyJwk) {
-          inMemoryAdminIntakePrivateKeyJwk = dir.adminIntakePrivateKeyJwk;
-        }
-        const sealedUsers = inMemoryAdminIntakePrivateKeyJwk
-          ? await pullSealedRegistrationsForAdmin(inMemoryAdminIntakePrivateKeyJwk).catch(() => [])
-          : [];
-        await apiFetch('/api/admin/import-cloud-users', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-admin-password': adminPassword,
-          },
-          body: JSON.stringify({
-            adminPassword,
-            seedFromVerifiedCloudDir: true,
-            users: [...dir.users, ...sealedUsers],
-            payouts: dir.payouts || [],
-            coinRecharges: dir.coinRecharges || [],
-            giftCardRedemptions: dir.giftCardRedemptions || [],
-            complaints: dir.complaints || [],
-            contactMessages: dir.contactMessages || [],
-            referrals: dir.referrals || [],
-            giftHistory: dir.giftHistory || [],
-            coinTransactions: dir.coinTransactions || [],
-            settings: dir.settings,
-            services: dir.services,
-            homeSliderPhotos: dir.homeSliderPhotos,
-          }),
-        }).catch(() => null);
+        const activeAdminsInDir = dir.users.filter((u: any) => u?.role === 'admin' && u?.status === 'active');
+        const idValidInDir =
+          !cleanAdminId ||
+          activeAdminsInDir.some((u: any) => matchesBackupIdentifier(u, cleanAdminId));
 
-        const retryRes = await apiFetch('/api/admin/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: loginReqBody,
-        });
-        data = await retryRes.json();
+        if (!idValidInDir) {
+          customCloudHint = 'गलत Admin ID या Password!';
+        } else {
+          if (dir.adminIntakePrivateKeyJwk) {
+            inMemoryAdminIntakePrivateKeyJwk = dir.adminIntakePrivateKeyJwk;
+          }
+          const sealedUsers = inMemoryAdminIntakePrivateKeyJwk
+            ? await pullSealedRegistrationsForAdmin(inMemoryAdminIntakePrivateKeyJwk).catch(() => [])
+            : [];
+          await apiFetch('/api/admin/import-cloud-users', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-admin-password': cleanPass,
+              ...(cleanAdminId ? { 'x-admin-id': cleanAdminId } : {}),
+            },
+            body: JSON.stringify({
+              adminId: cleanAdminId || undefined,
+              adminPassword: cleanPass,
+              seedFromVerifiedCloudDir: true,
+              users: [...dir.users, ...sealedUsers],
+              payouts: dir.payouts || [],
+              coinRecharges: dir.coinRecharges || [],
+              giftCardRedemptions: dir.giftCardRedemptions || [],
+              complaints: dir.complaints || [],
+              contactMessages: dir.contactMessages || [],
+              referrals: dir.referrals || [],
+              giftHistory: dir.giftHistory || [],
+              coinTransactions: dir.coinTransactions || [],
+              settings: dir.settings,
+              services: dir.services,
+              homeSliderPhotos: dir.homeSliderPhotos,
+            }),
+          }).catch(() => null);
+
+          const retryRes = await apiFetch('/api/admin/auth/login', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(cleanAdminId ? { 'x-admin-id': cleanAdminId } : {}),
+            },
+            body: loginReqBody,
+          });
+          data = await retryRes.json();
+        }
+      } else if (cleanAdminId) {
+        const vaultUser = await pullUserFromDeviceVault(cleanAdminId, cleanPass).catch(() => null);
+        if (vaultUser?.role === 'admin') {
+          customCloudHint =
+            'आपकी Admin ID व Password सही है, लेकिन इस Account Password का Cloud Admin Snapshot अभी सक्रिय नहीं है — कृपया 1 बार मुख्य सर्वर URL पर इसी ID/Password से लॉगिन करें (या Master Password से खोलें)।';
+        }
       }
     }
 
-    if (!data.success) throw new Error(data.message || 'गलत Admin Password!');
-    this.setStoredAdmin(true, adminPassword, data.adminToken);
+    if (!data.success) {
+      throw new Error(customCloudHint || data.message || 'गलत Admin ID या Password!');
+    }
+    this.setStoredAdmin(true, cleanPass, data.adminToken, cleanAdminId || data.adminId || '');
     return data;
   },
 

@@ -70,7 +70,6 @@ import {
   ALL_GIFTS_CATALOG,
   resolveCanonicalGiftId,
 } from '../config/giftCatalog.ts';
-import { isVerifiedOwnerAdmin } from './firebase.ts';
 
 const STORAGE_KEY = 'esp_static_db_v2';
 const todayStr = (): string => getIstDateString();
@@ -1392,24 +1391,59 @@ function findUser(db: StaticDb, idOrUserId: string): UserProfile | undefined {
   );
 }
 
+function hasActiveStaticAdminWithPassword(db: StaticDb): boolean {
+  return (db.users || []).some(
+    u => u.role === 'admin' && u.status === 'active' && typeof u.password === 'string' && u.password.trim().length > 0
+  );
+}
+
 function verifyStaticAdminAuth(
   db: StaticDb,
   headersObj: Record<string, string>,
-  pass?: string
-): boolean {
-  if (isVerifiedOwnerAdmin()) return true;
+  pass?: string,
+  adminId?: string
+): { ok: boolean; adminUser?: UserProfile; viaMasterKey?: boolean } {
   const tok = String(headersObj?.['x-admin-token'] || '').trim();
+  const cleanId = String(adminId ?? headersObj?.['x-admin-id'] ?? '').trim();
+  const activeAdmins = (db.users || []).filter(u => u.role === 'admin' && u.status === 'active');
+
   if (
     tok &&
     !(db.terminatedAdminTokens || []).includes(tok) &&
     Array.isArray(db.adminSessions) &&
     db.adminSessions.some(s => s.token === tok)
   ) {
-    return true;
+    const matchedAdmin = cleanId ? activeAdmins.find(u => matchesStaticIdentifier(u, cleanId)) : activeAdmins[0];
+    return { ok: true, adminUser: matchedAdmin };
   }
+
   const cleanPass = String(pass || '').trim();
-  if (!cleanPass || !db.adminMasterKeyHash) return false;
-  return hashStaticSecret(cleanPass) === db.adminMasterKeyHash;
+  if (!cleanPass) return { ok: false };
+
+  const masterMatch = Boolean(db.adminMasterKeyHash && hashStaticSecret(cleanPass) === db.adminMasterKeyHash);
+
+  if (cleanId) {
+    const matchedAdmins = activeAdmins.filter(u => matchesStaticIdentifier(u, cleanId));
+    if (matchedAdmins.length === 0) return { ok: false };
+    const passMatchAdmin = matchedAdmins.find(u => isStaticPasswordMatch(u.password, cleanPass));
+    if (passMatchAdmin) return { ok: true, adminUser: passMatchAdmin };
+    if (masterMatch) return { ok: true, adminUser: matchedAdmins[0], viaMasterKey: true };
+    return { ok: false };
+  }
+
+  if (masterMatch) return { ok: true, adminUser: activeAdmins[0], viaMasterKey: true };
+  const singleAccount = activeAdmins.find(u => isStaticPasswordMatch(u.password, cleanPass));
+  if (singleAccount) return { ok: true, adminUser: singleAccount };
+  return { ok: false };
+}
+
+function isStaticAdminRequestAuthorized(
+  db: StaticDb,
+  headersObj: Record<string, string>,
+  pass?: string,
+  adminId?: string
+): boolean {
+  return verifyStaticAdminAuth(db, headersObj, pass, adminId).ok;
 }
 
 function createStaticUserSession(
@@ -1800,12 +1834,30 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       body = {};
     }
   }
-  const headersObj = (options.headers || {}) as Record<string, string>;
+  const headersObj: Record<string, string> = {};
+  const rawHeaders = options.headers;
+  if (typeof Headers !== 'undefined' && rawHeaders instanceof Headers) {
+    rawHeaders.forEach((val, key) => {
+      headersObj[key.toLowerCase()] = String(val);
+    });
+  } else if (Array.isArray(rawHeaders)) {
+    for (const pair of rawHeaders) {
+      if (Array.isArray(pair) && pair.length >= 2) {
+        headersObj[String(pair[0]).toLowerCase()] = String(pair[1]);
+      }
+    }
+  } else if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [k, v] of Object.entries(rawHeaders as Record<string, unknown>)) {
+      if (v !== undefined && v !== null) {
+        headersObj[k.toLowerCase()] = String(v);
+      }
+    }
+  }
   const adminPassHeader = headersObj['x-admin-password'] || body.adminPassword || search.get('adminPassword') || '';
 
   // Settings & Services
   if (path === '/api/settings' && method === 'GET') {
-    if (verifyStaticAdminAuth(db, headersObj, adminPassHeader)) {
+    if (isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) {
       return { success: true, settings: db.settings };
     }
     return {
@@ -1819,7 +1871,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/settings' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
     const { adminPassword: _ap, ...rest } = body;
     db.settings = { ...db.settings, ...rest };
     saveDb(db);
@@ -1829,7 +1881,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, services: db.services };
   }
   if (path === '/api/services' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
     const srv: ServiceItem = {
       id: `srv-${Date.now()}`,
       code: (body.newService?.code || 'NEW').toUpperCase(),
@@ -1851,7 +1903,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, service: srv, services: db.services };
   }
   if (path.startsWith('/api/services/') && method === 'DELETE') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
     const id = path.split('/').pop();
     db.services = db.services.filter(s => s.id !== id);
     saveDb(db);
@@ -2211,11 +2263,17 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
 
   if (path === '/api/admin/auth/status' && method === 'GET') {
-    return { success: true, needsSetup: !db.adminMasterKeyHash, maxDevices: MAX_STATIC_DEVICES };
+    const hasAdminAcct = hasActiveStaticAdminWithPassword(db);
+    return {
+      success: true,
+      needsSetup: !db.adminMasterKeyHash && !hasAdminAcct,
+      hasAdminAccount: hasAdminAcct,
+      maxDevices: MAX_STATIC_DEVICES,
+    };
   }
   if (path === '/api/admin/auth/bootstrap' && method === 'POST') {
-    if (db.adminMasterKeyHash) {
-      return { success: false, message: 'Admin पासवर्ड पहले से सेट है।' };
+    if (db.adminMasterKeyHash || hasActiveStaticAdminWithPassword(db)) {
+      return { success: false, message: 'Admin पासवर्ड पहले से सेट है। कृपया Admin ID व Password से लॉगिन करें।' };
     }
     const cleanPass = String(body.newPassword || '').trim();
     if (cleanPass.length < 6) {
@@ -2232,11 +2290,17 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/auth/login' && method === 'POST') {
-    if (!db.adminMasterKeyHash && !isVerifiedOwnerAdmin()) {
-      return { success: false, code: 'ADMIN_BOOTSTRAP_REQUIRED', message: 'कृपया पहले Admin Password सेट करें या Google Owner Sign-In करें।' };
+    const reqAdminId = String(body.adminId || headersObj['x-admin-id'] || '').trim();
+    const reqAdminPass = String(body.adminPassword || adminPassHeader || '').trim();
+    if (!db.adminMasterKeyHash && !hasActiveStaticAdminWithPassword(db)) {
+      return { success: false, code: 'ADMIN_BOOTSTRAP_REQUIRED', message: 'कृपया पहले Admin ID और Password सेट करें या क्लाउड से सिंक करें।' };
     }
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) {
-      return { success: false, message: 'गलत Admin Password!' };
+    const authRes = verifyStaticAdminAuth(db, headersObj, reqAdminPass, reqAdminId || undefined);
+    if (!authRes.ok) {
+      return {
+        success: false,
+        message: reqAdminId ? 'गलत Admin ID या Password!' : 'गलत Admin Password!',
+      };
     }
     const res = createStaticAdminSession(db, body);
     if (res.limitReached) {
@@ -2265,11 +2329,17 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path === '/api/admin/auth/verify' && method === 'GET') {
     const tok = String(headersObj['x-admin-token'] || search.get('token') || '').trim();
+    const reqAdminId = String(headersObj['x-admin-id'] || search.get('adminId') || '').trim();
     if (tok && (db.terminatedAdminTokens || []).includes(tok)) {
       return { success: false, valid: false, sessionTerminated: true, message: 'यह Admin डिवाइस रिमोटली लॉगआउट किया गया है।' };
     }
-    const ok = verifyStaticAdminAuth(db, { ...headersObj, 'x-admin-token': tok || headersObj['x-admin-token'] || '' }, adminPassHeader);
-    if (!ok) {
+    const authCheck = verifyStaticAdminAuth(
+      db,
+      { ...headersObj, 'x-admin-token': tok || headersObj['x-admin-token'] || '' },
+      adminPassHeader,
+      reqAdminId || undefined
+    );
+    if (!authCheck.ok) {
       return { success: false, valid: false, message: 'Unauthorized Admin session' };
     }
     return {
@@ -2280,7 +2350,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/sessions' && method === 'GET') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const tok = String(headersObj['x-admin-token'] || search.get('adminToken') || '').trim();
     return {
       success: true,
@@ -2682,7 +2752,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (tok && (user.terminatedTokens || []).includes(tok)) {
       return { valid: false, sessionTerminated: true, message: 'आपका यह डिवाइस रिमोटली लॉगआउट कर दिया गया है।' };
     }
-    const isAdmin = verifyStaticAdminAuth(db, headersObj, adminPassHeader);
+    const isAdmin = isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader);
     const hasSess = Boolean(tok && (user.activeSessions || []).some(s => s.token === tok));
     if (!isAdmin && !hasSess) {
       return { valid: false, sessionTerminated: false, code: tok ? 'INVALID_SESSION' : 'SESSION_REQUIRED' };
@@ -2722,7 +2792,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (!sub && method === 'GET') {
       if (!user) return { success: false, message: 'User not found' };
       const tok = String(headersObj['x-session-token'] || search.get('token') || '').trim();
-      const isAdmin = verifyStaticAdminAuth(db, headersObj, adminPassHeader);
+      const isAdmin = isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader);
       const hasSess = Boolean(tok && (user.activeSessions || []).some(s => s.token === tok));
       if (!isAdmin && !hasSess) {
         return { success: false, code: 'SESSION_REQUIRED', message: 'सक्रिय लॉगिन सेशन आवश्यक है।' };
@@ -4393,7 +4463,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   if (path.match(/^\/api\/user\/[^/]+\/complete-profile-bundle$/)) {
     const uid = decodeURIComponent(path.split('/')[3] || '');
     const tok = String(headersObj['x-session-token'] || search.get('token') || '').trim();
-    const isAdmin = verifyStaticAdminAuth(db, headersObj, adminPassHeader);
+    const isAdmin = isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader);
     const callerUser = tok ? db.users.find(x => (x.activeSessions || []).some(s => s.token === tok)) : undefined;
     if (!isAdmin && !callerUser) {
       return { success: false, code: 'SESSION_REQUIRED', message: 'सक्रिय लॉगिन सेशन आवश्यक है।' };
@@ -5059,13 +5129,13 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path === '/api/gift-cards/redemptions') {
     const uid = search.get('userId') || '';
-    if (verifyStaticAdminAuth(db, headersObj, adminPassHeader)) {
+    if (isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) {
       return { success: true, redemptions: db.giftCardRedemptions };
     }
     return { success: true, redemptions: db.giftCardRedemptions.filter(r => r.userId.toLowerCase() === uid.toLowerCase()) };
   }
   if (path.match(/^\/api\/admin\/gift-cards\/[^/]+\/fulfill$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const r = db.giftCardRedemptions.find(x => x.id === id);
     if (!r) return { success: false, message: 'Not found' };
@@ -5085,7 +5155,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path === '/api/home-slider-photos') return { success: true, photos: db.homeSliderPhotos };
   if (path === '/api/admin/home-slider-photos' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     db.homeSliderPhotos = body.photos || [];
     saveDb(db);
     return { success: true, message: 'Slider saved', photos: db.homeSliderPhotos };
@@ -5122,7 +5192,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
 
   // Admin Overview, Payouts Approve/Reject, Coin Recharges & Management
   if (path === '/api/admin/overview') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Invalid Admin Security Key' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Invalid Admin Security Key' };
     const rooms = ensureAllStaticRooms(db);
     saveDb(db);
     const activeUsers = db.users.filter(u => u.status === 'active').length;
@@ -5174,9 +5244,16 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       Array.isArray(body.users) &&
       body.users.length > 0;
     if (canSeedVerifiedDir) {
-      db.adminMasterKeyHash = hashStaticSecret(String(body.adminPassword).trim());
+      const cleanSeedPass = String(body.adminPassword).trim();
+      db.adminMasterKeyHash = hashStaticSecret(cleanSeedPass);
+      const seedAdminId = String(body.adminId || '').trim();
+      for (const u of db.users) {
+        if (u.role === 'admin' && (!seedAdminId || matchesStaticIdentifier(u, seedAdminId))) {
+          u.password = hashStaticSecret(cleanSeedPass);
+        }
+      }
     }
-    if (!canSeedVerifiedDir && !verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) {
+    if (!canSeedVerifiedDir && !isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) {
       return { success: false, message: 'Unauthorized' };
     }
     const incoming = Array.isArray(body.users) ? body.users : [];
@@ -5387,9 +5464,12 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
         roomAddress,
         personalRoomId: roomAddress,
         registeredFromHost: String(raw.registeredFromHost || 'playesp.github.io'),
-        role: 'member',
+        role: raw.role === 'admin' && canSeedVerifiedDir ? 'admin' : 'member',
         createdAt: String(raw.createdAt || new Date().toISOString()),
       });
+      if (newUser.role === 'admin' && canSeedVerifiedDir && (!newUser.password || !String(newUser.password).trim())) {
+        newUser.password = hashStaticSecret(String(body.adminPassword).trim());
+      }
       db.users.unshift(newUser);
       ensureStaticPersonalRoom(db, newUser);
       importedCount++;
@@ -5489,7 +5569,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/vip-rooms/check' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const rooms = ensureAllStaticRooms(db);
     const raw = String(body.roomNumber || '').trim();
     if (!/^\d{3,10}$/.test(raw)) {
@@ -5517,7 +5597,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/vip-rooms/assign' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const user = findUser(db, body.targetUserId);
     if (!user) return { success: false, message: 'User not found' };
     const cleanNum = String(body.roomNumber || '').trim();
@@ -5547,7 +5627,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, message: `✅ ${user.fullName} के लॉक Room ID "#${cleanNum}" पर VIP Badge अपडेट हो गया!`, user: sanitizeStaticUser(user), room };
   }
   if (path === '/api/admin/vip-rooms/reset' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return {
       success: false,
       code: 'IMMUTABLE_IDENTITY_LOCKED',
@@ -5555,7 +5635,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path.match(/^\/api\/admin\/users\/[^/]+\/status$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const uid = decodeURIComponent(path.split('/')[4]);
     const user = findUser(db, uid);
     if (user) {
@@ -5573,7 +5653,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, user: user ? sanitizeStaticUser(user) : undefined };
   }
   if (path.match(/^\/api\/admin\/payouts\/[^/]+\/approve$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const pid = decodeURIComponent(path.split('/')[4]);
     const p = db.payouts.find(x => x.id === pid);
     if (!p) return { success: false, message: 'Payout not found' };
@@ -5586,7 +5666,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, payout: p };
   }
   if (path.match(/^\/api\/admin\/payouts\/[^/]+\/reject$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const pid = decodeURIComponent(path.split('/')[4]);
     const p = db.payouts.find(x => x.id === pid);
     if (!p) return { success: false, message: 'Payout not found' };
@@ -5600,7 +5680,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, message: 'Payout rejected & refunded', payout: p };
   }
   if (path.match(/^\/api\/admin\/coin-recharges\/[^/]+\/approve$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const o = db.coinRecharges.find(x => x.id === id);
     if (o && o.status !== 'approved') {
@@ -5612,14 +5692,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, order: o };
   }
   if (path.match(/^\/api\/admin\/coin-recharges\/[^/]+\/reject$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const o = db.coinRecharges.find(x => x.id === id);
     if (o) { o.status = 'rejected'; saveDb(db); }
     return { success: true, order: o };
   }
   if (path.match(/^\/api\/admin\/users\/[^/]+\/share-swi-app$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const uid = decodeURIComponent(path.split('/')[4]);
     const user = findUser(db, uid);
     if (user) {
@@ -5631,11 +5711,11 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, message: 'SWI 3.3% App Link shared!', user: user ? sanitizeStaticUser(user) : undefined };
   }
   if (path === '/api/admin/upgrades') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return { success: true, upgrades: db.planUpgrades };
   }
   if (path.match(/^\/api\/admin\/upgrades\/[^/]+\/status$/) && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const id = decodeURIComponent(path.split('/')[4]);
     const upg = db.planUpgrades.find(u => u.id === id);
     if (upg) {
@@ -5661,23 +5741,23 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, message: 'Upgrade updated' };
   }
   if (path === '/api/admin/coin-recharges') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return { success: true, coinRecharges: db.coinRecharges };
   }
   if (path === '/api/admin/complaints') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return { success: true, complaints: db.complaints };
   }
   if (path === '/api/admin/contact-messages') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return { success: true, messages: db.contactMessages };
   }
   if (path === '/api/admin/users/activity-overview') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return { success: true, totalUsers: db.users.length, onlineCount: db.users.filter(u => u.isOnline).length, onlineUsers: db.users.filter(u => u.isOnline).map(u => sanitizeStaticUser(u)), recentSessions: db.activitySessions };
   }
   if (path === '/api/admin/user-audits') {
-    if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
     return { success: true, userAudits: db.users.map(u => sanitizeStaticUser(u)) };
   }
 
@@ -5815,7 +5895,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     };
   }
   if (path === '/api/admin/users/adjust-coins' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const user = findUser(db, body.userIdentifier);
     if (!user) return { success: false, message: 'User not found' };
     const amt = Math.max(1, Math.round(Number(body.amount) || 0));
@@ -5878,7 +5958,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, roomPayload: buildStaticRoomDetail(db, room) };
   }
   if (path === '/api/admin/users/create' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const cleanFullName = String(body.fullName || '').trim();
     const cleanPhone = String(body.phone || '').trim();
     const cleanPass = String(body.password || '').trim();
@@ -5937,7 +6017,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, user: sanitizeStaticUser(created), message: `✅ नया खिलाड़ी "${created.fullName}" बन गया!` };
   }
   if (path.match(/^\/api\/admin\/user\/[^/]+\/edit-details$/) && method === 'PUT') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    if (!isStaticAdminRequestAuthorized(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
     const uid = decodeURIComponent(path.split('/')[4]);
     const user = findUser(db, uid);
     if (!user) return { success: false, message: 'User not found' };

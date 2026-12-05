@@ -2154,6 +2154,12 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function hasActiveAdminAccountWithPassword(): boolean {
+  return (db.users || []).some(
+    u => u.role === 'admin' && u.status === 'active' && typeof u.password === 'string' && u.password.trim().length > 0
+  );
+}
+
 function hasConfiguredAdminSecret(): boolean {
   const envKey = String(process.env.ADMIN_MASTER_PASSWORD || '').trim();
   if (envKey && envKey !== 'SET_YOUR_ADMIN_PASSWORD') return true;
@@ -2178,11 +2184,55 @@ function verifyAdmin(pass: string | undefined): boolean {
   return false;
 }
 
+function verifyAdminAccountCredentials(
+  adminId: string | undefined,
+  adminPassword: string | undefined
+): { ok: boolean; adminUser?: UserProfile; viaMasterKey?: boolean } {
+  const cleanId = String(adminId ?? '').trim();
+  const cleanPass = String(adminPassword ?? '').trim();
+  if (!cleanPass) return { ok: false };
+
+  const activeAdmins = (db.users || []).filter(u => u.role === 'admin' && u.status === 'active');
+
+  if (cleanId) {
+    const matchedAdmins = activeAdmins.filter(u => matchesUserIdentifier(u, cleanId));
+    if (matchedAdmins.length === 0) {
+      return { ok: false };
+    }
+    const accountMatched = matchedAdmins.find(u => isPasswordMatch(u.password, cleanPass));
+    if (accountMatched) {
+      return { ok: true, adminUser: accountMatched };
+    }
+    if (verifyAdmin(cleanPass)) {
+      return { ok: true, adminUser: matchedAdmins[0], viaMasterKey: true };
+    }
+    return { ok: false };
+  }
+
+  if (verifyAdmin(cleanPass)) {
+    return { ok: true, adminUser: activeAdmins[0], viaMasterKey: true };
+  }
+  const singleAdminAccount = activeAdmins.find(u => isPasswordMatch(u.password, cleanPass));
+  if (singleAdminAccount) {
+    return { ok: true, adminUser: singleAdminAccount };
+  }
+  return { ok: false };
+}
+
 function extractAdminToken(req: express.Request): string {
   return String(
     req.headers['x-admin-token'] ||
       req.body?.adminToken ||
       req.query?.adminToken ||
+      ''
+  ).trim();
+}
+
+function extractAdminId(req: express.Request): string {
+  return String(
+    req.headers['x-admin-id'] ||
+      req.body?.adminId ||
+      req.query?.adminId ||
       ''
   ).trim();
 }
@@ -2210,7 +2260,11 @@ function isAdminRequestAuthorized(req: express.Request): boolean {
       }
     }
   }
-  return verifyAdmin(extractAdminPassword(req));
+  const pass = extractAdminPassword(req);
+  if (!pass) return false;
+  if (verifyAdmin(pass)) return true;
+  const adminId = extractAdminId(req);
+  return verifyAdminAccountCredentials(adminId || undefined, pass).ok;
 }
 
 function sanitizeUserForClient(user: UserProfile, currentSessionToken?: string): UserProfile {
@@ -3311,6 +3365,11 @@ app.post('/api/auth/login', (req, res) => {
   user.isOnline = true;
   saveDatabase(db);
   scheduleUserFirestoreSync(db, user.userId, rawPass);
+  if (user.role === 'admin' && user.status === 'active') {
+    void ensureServerIntakeRsaKeys(db)
+      .then(() => syncAdminDirectorySnapshot(db, rawPass))
+      .catch(() => {});
+  }
 
   res.json({
     success: true,
@@ -3697,16 +3756,17 @@ app.post('/api/user/:userId/weekly-popup-seen', (req, res) => {
 app.get('/api/admin/auth/status', (_req, res) => {
   res.json({
     success: true,
-    needsSetup: !hasConfiguredAdminSecret(),
+    needsSetup: !hasConfiguredAdminSecret() && !hasActiveAdminAccountWithPassword(),
+    hasAdminAccount: hasActiveAdminAccountWithPassword(),
     maxDevices: MAX_DEVICE_SESSIONS,
   });
 });
 
 app.post('/api/admin/auth/bootstrap', (req, res) => {
-  if (hasConfiguredAdminSecret()) {
+  if (hasConfiguredAdminSecret() || hasActiveAdminAccountWithPassword()) {
     return res.status(409).json({
       success: false,
-      message: 'Admin पासवर्ड पहले ही सेट किया जा चुका है। कृपया लॉगिन करें।',
+      message: 'Admin पासवर्ड पहले ही सेट किया जा चुका है। कृपया Admin ID और Password से लॉगिन करें।',
     });
   }
   const { newPassword, deviceId } = req.body || {};
@@ -3741,12 +3801,20 @@ app.post('/api/admin/auth/bootstrap', (req, res) => {
 });
 
 app.post('/api/admin/auth/login', (req, res) => {
-  const { adminPassword, deviceId, replaceSessionId, replaceOldestDevice } = req.body || {};
-  if (!verifyAdmin(adminPassword)) {
-    return res.status(401).json({ success: false, message: 'गलत Admin Password! कृपया सही एडमिन पासवर्ड दर्ज करें।' });
+  const { adminId, adminPassword, deviceId, replaceSessionId, replaceOldestDevice } = req.body || {};
+  const cleanId = String(adminId || req.headers['x-admin-id'] || '').trim();
+  const cleanPass = String(adminPassword || req.headers['x-admin-password'] || '').trim();
+  const authResult = verifyAdminAccountCredentials(cleanId || undefined, cleanPass);
+  if (!authResult.ok) {
+    return res.status(401).json({
+      success: false,
+      message: cleanId
+        ? 'गलत Admin ID या Password!'
+        : 'गलत Admin Password! कृपया सही एडमिन पासवर्ड दर्ज करें।',
+    });
   }
 
-  setActiveAdminDirPassword(String(adminPassword || '').trim());
+  setActiveAdminDirPassword(cleanPass);
 
   const result = createAdminSession(req, {
     deviceId: deviceId || req.body?.deviceInfo?.deviceId,
@@ -3765,8 +3833,11 @@ app.post('/api/admin/auth/login', (req, res) => {
   }
 
   saveDatabase(db);
+  if (authResult.adminUser?.userId) {
+    scheduleUserFirestoreSync(db, authResult.adminUser.userId, authResult.viaMasterKey ? undefined : cleanPass);
+  }
   void ensureServerIntakeRsaKeys(db)
-    .then(() => syncAdminDirectorySnapshot(db, String(adminPassword || '').trim()))
+    .then(() => syncAdminDirectorySnapshot(db, cleanPass))
     .catch(() => {});
   return res.json({
     success: true,
@@ -3821,7 +3892,7 @@ app.get('/api/admin/auth/verify', (req, res) => {
         activeSessions: db.adminSessions.map(s => ({ ...s, token: undefined, isCurrent: s.token === adminToken })),
       });
     }
-    if (verifyAdmin(adminPassword)) {
+    if (verifyAdminAccountCredentials(extractAdminId(req) || undefined, adminPassword).ok) {
       const attached = createAdminSession(req, { preferredToken: adminToken, replaceOldestDevice: false });
       if (!attached.limitReached) {
         saveDatabase(db);
@@ -3842,7 +3913,7 @@ app.get('/api/admin/auth/verify', (req, res) => {
     return res.json({ success: false, valid: false, sessionTerminated: true });
   }
 
-  if (verifyAdmin(adminPassword)) {
+  if (verifyAdminAccountCredentials(extractAdminId(req) || undefined, adminPassword).ok) {
     return res.json({
       success: true,
       valid: true,
@@ -4241,6 +4312,11 @@ app.post('/api/auth/verify-reset-otp', (req, res) => {
 
   saveDatabase(db);
   scheduleUserFirestoreSync(db, verifiedUser.userId, rawResetPass);
+  if (verifiedUser.role === 'admin' && verifiedUser.status === 'active') {
+    void ensureServerIntakeRsaKeys(db)
+      .then(() => syncAdminDirectorySnapshot(db, rawResetPass))
+      .catch(() => {});
+  }
 
   return res.json({
     success: true,
@@ -4305,6 +4381,11 @@ app.post('/api/auth/forget-password', (req, res) => {
   });
   saveDatabase(db);
   scheduleUserFirestoreSync(db, verifiedUser.userId, rawResetPass);
+  if (verifiedUser.role === 'admin' && verifiedUser.status === 'active') {
+    void ensureServerIntakeRsaKeys(db)
+      .then(() => syncAdminDirectorySnapshot(db, rawResetPass))
+      .catch(() => {});
+  }
 
   res.json({
     success: true,
@@ -4862,7 +4943,8 @@ app.get('/api/admin/overview', async (req, res) => {
   }
 
   const passedAdminPassword = extractAdminPassword(req);
-  if (passedAdminPassword && verifyAdmin(passedAdminPassword)) {
+  const passedAdminId = extractAdminId(req);
+  if (passedAdminPassword && verifyAdminAccountCredentials(passedAdminId || undefined, passedAdminPassword).ok) {
     setActiveAdminDirPassword(passedAdminPassword);
   }
 
@@ -8912,6 +8994,7 @@ app.post('/api/game/voice-rooms/create', (req, res) => {
     return res.status(401).json({ success: false, message: 'वॉइस रूम बनाने के लिए कृपया पहले लॉगिन करें।' });
   }
   if (!requireUserSession(req, res, user)) return;
+  if (!requireUserSession(req, res, user)) return;
 
   const chosenTier = getVoiceRoomTierSpec(roomTier || 'normal');
   if (!Array.isArray(user.unlockedRoomTiers)) user.unlockedRoomTiers = ['normal'];
@@ -9073,6 +9156,7 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
     return res.status(404).json({ success: false, message: 'कृपया पहले लॉगिन करें।' });
   }
   if (!requireUserSession(req, res, user)) return;
+  if (!requireUserSession(req, res, user)) return;
   if (room.isPrivate && room.passcode && room.hostUserId !== user.userId && String(passcode || '') !== String(room.passcode)) {
     return res.status(403).json({
       success: false,
@@ -9157,6 +9241,7 @@ app.post('/api/game/voice-rooms/:roomId/follow', (req, res) => {
   if (!room || !user) {
     return res.status(404).json({ success: false, message: 'Room or user not found' });
   }
+  if (!requireUserSession(req, res, user)) return;
   if (!requireUserSession(req, res, user)) return;
   if (room.hostUserId === user.userId) {
     return res.status(400).json({
@@ -9299,6 +9384,7 @@ app.post('/api/game/voice-rooms/:roomId/invite', (req, res) => {
     return res.status(404).json({ success: false, message: 'Room or sender not found' });
   }
   if (!requireUserSession(req, res, sender)) return;
+  if (!requireUserSession(req, res, sender)) return;
 
   const targets = Array.isArray(targetUserIds) ? targetUserIds : [];
   let sentCount = 0;
@@ -9359,6 +9445,7 @@ app.post(['/api/game/voice-rooms/:roomId/take-seat', '/api/game/voice-room/take-
   if (!user) {
     return res.status(404).json({ success: false, message: 'माइक सीट लेने के लिए पहले लॉगिन करें।' });
   }
+  if (!requireUserSession(req, res, user)) return;
   if (!requireUserSession(req, res, user)) return;
 
   const rooms = getOrCreateRooms(db);
@@ -9480,6 +9567,8 @@ app.post(['/api/game/voice-rooms/:roomId/chat', '/api/game/voice-room/chat'], (r
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found' });
   }
+  if (!requireUserSession(req, res, user)) return;
+  if (!requireUserSession(req, res, user)) return;
   if (!requireUserSession(req, res, user)) return;
 
   const rooms = getOrCreateRooms(db);

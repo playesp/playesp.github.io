@@ -1583,7 +1583,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                 <div>
                   <label className="text-[11px] font-bold text-[#212121] block mb-1">
-                    UPI ({settings.adminUpiId}) UTR डालें:
+                    आधिकारिक UPI भुगतान 12-अंक UTR डालें:
                   </label>
                   <div className="flex gap-1.5">
                     <input

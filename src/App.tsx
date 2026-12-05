@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import type { UserProfile, PlatformSettings, ServiceItem, PublicSponsorPreview } from './types/index.ts';
 import { api, type PendingRegistrationSync } from './services/api.ts';
 import { syncUserToFirestore, subscribeToPlatformConfig } from './services/firebase.ts';
@@ -24,17 +24,19 @@ import {
 } from './components/SystemPopupModals.tsx';
 import { EspTypingAcademy } from './components/games/EspTypingAcademy.tsx';
 import { HomeView } from './views/HomeView.tsx';
-import { ServicesView } from './views/ServicesView.tsx';
-import { ServiceDetailView } from './views/ServiceDetailView.tsx';
-import { MomentsView } from './views/MomentsView.tsx';
-import { ChatClubView } from './views/ChatClubView.tsx';
-import { RegisterView } from './views/RegisterView.tsx';
-import { DashboardView, type DashboardTabType } from './views/DashboardView.tsx';
-import { AdminView } from './views/AdminView.tsx';
-import { GamingRoomView } from './views/GamingRoomView.tsx';
-import { NwiSystemView } from './views/NwiSystemView.tsx';
-import { MePageView } from './views/MePageView.tsx';
+import type { DashboardTabType } from './views/DashboardView.tsx';
 import { DailyTasksAndLoginModal } from './components/games/DailyTasksAndLoginModal.tsx';
+
+const ServicesView = lazy(() => import('./views/ServicesView.tsx').then(m => ({ default: m.ServicesView })));
+const ServiceDetailView = lazy(() => import('./views/ServiceDetailView.tsx').then(m => ({ default: m.ServiceDetailView })));
+const MomentsView = lazy(() => import('./views/MomentsView.tsx').then(m => ({ default: m.MomentsView })));
+const ChatClubView = lazy(() => import('./views/ChatClubView.tsx').then(m => ({ default: m.ChatClubView })));
+const RegisterView = lazy(() => import('./views/RegisterView.tsx').then(m => ({ default: m.RegisterView })));
+const DashboardView = lazy(() => import('./views/DashboardView.tsx').then(m => ({ default: m.DashboardView })));
+const AdminView = lazy(() => import('./views/AdminView.tsx').then(m => ({ default: m.AdminView })));
+const GamingRoomView = lazy(() => import('./views/GamingRoomView.tsx').then(m => ({ default: m.GamingRoomView })));
+const NwiSystemView = lazy(() => import('./views/NwiSystemView.tsx').then(m => ({ default: m.NwiSystemView })));
+const MePageView = lazy(() => import('./views/MePageView.tsx').then(m => ({ default: m.MePageView })));
 import { LockedFooterNav, type GamingSubTabType } from './components/LockedFooterNav.tsx';
 import { 
   Sparkles,
@@ -81,13 +83,13 @@ export default function App() {
   const [settings, setSettings] = useState<PlatformSettings>({
     ownerName: 'SANTOSH KUMAR',
     ownerSponsorId: 'EMO-MOM-MMO',
-    adminUpiId: '8877490845@SPICEPAY',
-    adminPayeeName: 'VIKAS KUMAR',
+    adminUpiId: '',
+    adminPayeeName: 'ESP PLATFORM',
     adminQrCodeUrl: '',
     contactAddress: 'ESP Headquarters, Bihar, India',
-    supportPhone: '+91 8877490845',
-    supportEmail: 'ioisplatform@gmail.com',
-    whatsappNumber: '8877490845',
+    supportPhone: '',
+    supportEmail: '',
+    whatsappNumber: '',
     minWithdrawal: 50,
     defaultReferralCommissionRate: 0.40,
     blogReferenceUrl: 'https://emofi100.blogspot.com/2024/03/earning-service-platform-esp.html?m=1',
@@ -893,6 +895,16 @@ export default function App() {
             : 'flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 overflow-x-hidden pb-28'
         }
       >
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center min-h-[45vh] p-8">
+              <div className="flex items-center gap-2.5 text-xs font-bold text-[#2874f0] bg-blue-50 border border-blue-200 px-4 py-2.5 rounded-full shadow-xs">
+                <Sparkles className="w-4 h-4 animate-spin" />
+                <span>लोड हो रहा है...</span>
+              </div>
+            </div>
+          }
+        >
         {currentTab === 'home' && (
           <HomeView
             settings={settings}
@@ -1208,6 +1220,7 @@ export default function App() {
             </button>
           </div>
         )}
+        </Suspense>
       </main>
 
       {/* Global Locked Bottom Navigation Footer (Shown for logged-in members or sub-views, hidden on clean logged-out home) */}
@@ -1641,7 +1654,7 @@ export default function App() {
                 ℹ️ आपका पूरा डेटा सुरक्षित सेव है (डिलीट नहीं किया गया है)
               </p>
               <p className="text-[11px]">
-                सहायता या पुनः सत्यापन के लिए संपर्क करें: <strong className="font-mono text-[#2874f0]">{settings.supportPhone}</strong> / WhatsApp: <strong className="font-mono text-[#388e3c]">{settings.whatsappNumber}</strong>
+                सहायता या पुनः सत्यापन के लिए नीचे दिए बटन से <strong>आधिकारिक Helpdesk टिकट</strong> भेजें।
               </p>
             </div>
 

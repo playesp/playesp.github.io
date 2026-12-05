@@ -195,7 +195,7 @@ export const MultiCardShowcase: React.FC<MultiCardShowcaseProps> = ({
       `💰 *Plan:* ${user.chosenServiceName || 'ESP Service Plan'} (₹${user.joiningFee})\n` +
       `🪙 *Coins Balance:* ${user.coins || 0} Coins | Level ${user.gameLevel || 1}\n\n` +
       `👇 Join ESP GAMING ROOM under my direct sponsor link:\n${referralUrl}\n\n` +
-      `Support UPI: ${settings?.adminUpiId || '8877490845@SPICEPAY'}`
+      `Official Portal: https://playesp.github.io/`
     );
     return `https://api.whatsapp.com/send?text=${text}`;
   };

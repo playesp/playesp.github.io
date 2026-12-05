@@ -4,7 +4,7 @@ import type { UserProfile, EspFamily } from '../types/index.ts';
 import { FAMILY_EMBLEMS } from '../config/espSocialCatalog.ts';
 import { api } from '../services/api.ts';
 import { WePlayAppGiftModal, type AppGiftItem } from './games/WePlayAppGiftModal.tsx';
-import type { ActiveGiftAnimation } from './GiftAnimationOverlay.tsx';
+import { GiftAnimationOverlay, type ActiveGiftAnimation } from './GiftAnimationOverlay.tsx';
 
 interface EspFamilyHubModalProps {
   user: UserProfile;
@@ -35,6 +35,7 @@ export const EspFamilyHubModal: React.FC<EspFamilyHubModalProps> = ({
     motto: 'एक साथ खेलें, एक साथ जीतें — ESP PLAY Family!',
   });
   const [showGiftModal, setShowGiftModal] = useState(false);
+  const [localGiftAnim, setLocalGiftAnim] = useState<ActiveGiftAnimation | null>(null);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -189,17 +190,25 @@ export const EspFamilyHubModal: React.FC<EspFamilyHubModalProps> = ({
       setShowGiftModal(false);
       const detail = await api.getFamilyDetail(myFamily.id);
       if (detail.success && detail.family) setMyFamily(detail.family);
-      onTriggerGiftAnimation?.({
+      const animPayload: ActiveGiftAnimation = {
         id: `fanim-${Date.now()}`,
         senderName: user.fullName,
         senderAvatar: user.avatar,
         recipientName: targetName === 'Entire Room (सभी को)' ? `${myFamily.name} Family` : targetName,
+        giftId: gift.id || gift.animationType,
         giftIcon: gift.icon,
         giftName: gift.name,
         quantity: comboCount,
         coinCost: totalCost,
+        comboCount,
         contextLabel: `${myFamily.emblem} ${myFamily.name} Family Chat Gift`,
-      });
+        soundEnabled: true,
+      };
+      if (onTriggerGiftAnimation) {
+        onTriggerGiftAnimation(animPayload);
+      } else {
+        setLocalGiftAnim(animPayload);
+      }
     } catch (e: any) {
       setFeedback({ type: 'err', text: e?.message || 'Gift failed' });
     }
@@ -635,6 +644,7 @@ export const EspFamilyHubModal: React.FC<EspFamilyHubModalProps> = ({
           onOpenBuyCoins={onOpenBuyCoins}
         />
       )}
+      <GiftAnimationOverlay animation={localGiftAnim} onComplete={() => setLocalGiftAnim(null)} />
     </div>
   );
 };

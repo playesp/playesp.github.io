@@ -50,7 +50,6 @@ import { api } from '../services/api.ts';
 import { DigitalIdCard } from '../components/DigitalIdCard.tsx';
 import { showToast } from '../services/toast.ts';
 import {
-  ADMIN_OWNER_EMAIL,
   fetchAllCloudQueuesForAdmin,
   fetchAllCloudUpgradesForAdmin,
   fetchAllCloudUsersForAdmin,
@@ -568,6 +567,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
           if (importRes?.success && Array.isArray(importRes.users)) {
             mergedUsersList = importRes.users;
             setUsers(importRes.users);
+            setStats((prev: any) =>
+              prev
+                ? {
+                    ...prev,
+                    totalUsers: Math.max(prev.totalUsers, importRes.users!.length),
+                    activeUsers: Math.max(prev.activeUsers, importRes.users!.filter(u => u.status === 'active').length),
+                    pendingUsers: Math.max(prev.pendingUsers, importRes.users!.filter(u => u.status === 'pending').length),
+                  }
+                : prev
+            );
           }
         }
         if (isVerifiedOwnerAdmin()) {
@@ -1898,6 +1907,44 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Cloud Directory & GitHub Pages Live Sync Bar */}
+      <div className="bg-white border border-slate-200 rounded-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs">
+        <div className="flex items-center gap-2 min-w-0 text-xs">
+          <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold shrink-0">
+            ☁️
+          </span>
+          <div className="min-w-0">
+            <div className="font-bold text-[#212121] flex items-center flex-wrap gap-1.5">
+              <span>Multi-Device Cloud Directory Synced</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold tabular-nums">
+                {users.length} Members Loaded
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-500 truncate">
+              {googleConnected
+                ? 'Live Firestore + Google Sheets Connected (Owner Google Verified)'
+                : 'Encrypted Cloud Directory Active — Live Push Alerts व Google Sheets के लिए Owner Google कनेक्ट करें'}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {!googleConnected ? (
+            <button
+              type="button"
+              onClick={handleConnectGoogleAdmin}
+              disabled={googleAuthBusy}
+              className="px-3 py-1.5 rounded-sm bg-[#2874f0] hover:bg-[#1c62d6] text-white text-[11px] font-bold cursor-pointer disabled:opacity-60 transition shadow-2xs"
+            >
+              {googleAuthBusy ? 'Connecting...' : '🔗 Connect Owner Google Account'}
+            </button>
+          ) : (
+            <span className="px-2.5 py-1 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+              ✅ Live Owner Sync Active
+            </span>
+          )}
+        </div>
+      </div>
 
       {/* Real-Time Pending Business Plan Notifications Banner (Firestore onSnapshot) */}
       {(pendingBusinessUsers.length > 0 || livePendingAlerts.length > 0) && (() => {
@@ -3777,7 +3824,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 <span>रियल UPI कॉइन रिचार्ज सत्यापन (Live Coin Orders)</span>
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                यूजर द्वारा UPI ID (<span className="text-[#2874f0] font-mono font-bold">8877490845@SPICEPAY</span>) पर किए गए पेमेंट के 12-अंक UTR की जांच करें और स्वीकृत करें।
+                यूजर द्वारा आधिकारिक एडमिन UPI ID ({settingsForm.adminUpiId || 'Admin Settings UPI'}) पर किए गए पेमेंट के 12-अंक UTR की जांच करें और स्वीकृत करें।
               </p>
             </div>
             <button
@@ -5814,7 +5861,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       {googleAuthBusy
                         ? 'Connecting...'
                         : hasSheetsAccess
-                        ? `Google Connected (${googleEmail || ADMIN_OWNER_EMAIL})`
+                        ? 'Owner Google Connected'
                         : 'Connect Google & Auto-Create Sheet'}
                     </span>
                   </button>
@@ -5866,7 +5913,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               {!hasSheetsAccess && (
                 <div className="p-3 rounded-sm bg-amber-50 border border-amber-200 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span>
-                    असली Google Sheet ऑटो-जेनरेट करने और लाइव सिंक करने के लिए <strong>&quot;Connect Google &amp; Auto-Create Sheet&quot;</strong> पर क्लिक करें ({ADMIN_OWNER_EMAIL})। नीचे अभी लाइव डेटाबेस प्रीव्यू दिख रहा है।
+                    असली Google Sheet ऑटो-जेनरेट करने और लाइव सिंक करने के लिए <strong>&quot;Connect Google &amp; Auto-Create Sheet&quot;</strong> पर क्लिक करें। नीचे अभी लाइव डेटाबेस प्रीव्यू दिख रहा है।
                   </span>
                 </div>
               )}

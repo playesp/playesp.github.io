@@ -192,7 +192,7 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
         {/* Footer Actions */}
         <div className="bg-[#f9fafb] p-3 sm:p-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-slate-600 font-semibold">
-            हेल्पलाइन: WhatsApp +91 8877490845 (Santosh Ji / Vikas Ji)
+            हेल्पलाइन: आधिकारिक इन-ऐप Helpdesk व Telegram सपोर्ट
           </div>
           <button
             onClick={onClose}

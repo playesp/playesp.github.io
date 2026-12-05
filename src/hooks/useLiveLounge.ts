@@ -7,7 +7,7 @@ import type {
   LiveEmoteEvent,
   LiveMultiplayerGameType,
 } from '../types/index.ts';
-import { resolveWsBaseUrl } from '../services/api.ts';
+import { api, resolveWsBaseUrl } from '../services/api.ts';
 
 interface UseLiveLoungeOptions {
   user: UserProfile;
@@ -298,7 +298,9 @@ export function useLiveLounge({ user, onSyncEconomy }: UseLiveLoungeOptions) {
     const connect = () => {
       if (cancelled) return;
       const wsBase = resolveWsBaseUrl();
-      const wsUrl = `${wsBase}/ws/live?userId=${encodeURIComponent(user.userId)}`;
+      const sessionToken = api.getStoredSessionToken();
+      const tokenQuery = sessionToken ? `&token=${encodeURIComponent(sessionToken)}` : '';
+      const wsUrl = `${wsBase}/ws/live?userId=${encodeURIComponent(user.userId)}${tokenQuery}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

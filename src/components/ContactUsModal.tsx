@@ -126,36 +126,28 @@ export const ContactUsModal: React.FC<ContactUsModalProps> = ({
               <ExternalLink className="w-4 h-4 text-[#0088cc] shrink-0" />
             </a>
 
-            {/* WhatsApp Support */}
-            <a
-              href={`https://wa.me/91${settings.whatsappNumber}?text=नमस्ते%20फाउंडर%20संतोष%20कुमार%20जी,%20मुझे%20ESP%20प्लेटफॉर्म%20के%20बारे%20में%20जानकारी%20चाहिए`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-3.5 rounded-md bg-emerald-50 border border-emerald-200 flex items-center justify-between hover:border-[#388e3c] transition group shadow-2xs"
-            >
-              <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-sm bg-[#388e3c] text-white flex items-center justify-center font-bold text-xl shrink-0">
-                  💬
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-[#388e3c] block">व्हाट्सएप हेल्पलाइन</span>
-                  <span className="font-bold text-xs sm:text-sm text-[#212121] group-hover:underline">
-                    +91 {settings.whatsappNumber}
-                  </span>
-                </div>
+            {/* 24x7 Ticket Desk */}
+            <div className="p-3.5 rounded-md bg-emerald-50 border border-emerald-200 flex items-center space-x-3 shadow-2xs">
+              <div className="w-10 h-10 rounded-sm bg-[#388e3c] text-white flex items-center justify-center font-bold text-xl shrink-0">
+                <ShieldCheck className="w-5 h-5" />
               </div>
-              <ExternalLink className="w-4 h-4 text-[#388e3c] shrink-0" />
-            </a>
+              <div>
+                <span className="text-[10px] uppercase font-bold text-[#388e3c] block">इन-ऐप सपोर्ट व टिकट</span>
+                <span className="font-bold text-xs sm:text-sm text-[#212121]">
+                  24x7 सुरक्षित मैनेजमेंट डेस्क
+                </span>
+              </div>
+            </div>
 
-            {/* Email Address */}
+            {/* Inquiry Processing SLA */}
             <div className="p-3.5 rounded-md bg-[#f9fafb] border border-slate-200 flex items-center space-x-3">
               <div className="w-10 h-10 rounded-sm bg-blue-50 text-[#2874f0] border border-blue-200 flex items-center justify-center shrink-0">
                 <Mail className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <span className="text-[10px] uppercase font-bold text-slate-500 block">आधिकारिक ईमेल आईडी</span>
+                <span className="text-[10px] uppercase font-bold text-slate-500 block">त्वरित समाधान</span>
                 <span className="font-bold text-xs text-[#212121] truncate block">
-                  {settings.supportEmail}
+                  नीचे दिए फॉर्म से सीधा संदेश भेजें
                 </span>
               </div>
             </div>

@@ -230,7 +230,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       id: 3,
       tag: 'INSTANT PAYOUT',
       title: 'डायरेक्ट UPI निकासी (न्यूनतम ₹50)',
-      text: `अपनी कमाई सीधे PhonePe, GPay या Paytm में सुरक्षित प्राप्त करें। आधिकारिक UPI: ${settings.adminUpiId}`,
+      text: 'अपनी कमाई सीधे PhonePe, GPay या Paytm में सुरक्षित प्राप्त करें। सत्यापन के बाद तुरंत ट्रांसफर।',
       actionLabel: 'मुख्य पृष्ठ देखें',
       actionTab: 'home',
     },

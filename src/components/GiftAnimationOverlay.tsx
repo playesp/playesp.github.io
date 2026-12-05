@@ -1,19 +1,20 @@
-import React, { useEffect } from 'react';
-import confetti from 'canvas-confetti';
-import { Sparkles, X } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
 import type { RoomPacketDrop } from '../types/index.ts';
+import { sound8D } from '../services/sound8d.ts';
 
 export interface ActiveGiftAnimation {
   id: string;
   senderName: string;
   senderAvatar?: string;
   recipientName: string;
+  giftId?: string;
   giftIcon: string;
   giftName: string;
   quantity: number;
   coinCost: number;
   comboCount?: number;
   contextLabel?: string;
+  soundEnabled?: boolean;
 }
 
 interface GiftAnimationOverlayProps {
@@ -22,105 +23,114 @@ interface GiftAnimationOverlayProps {
 }
 
 export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = ({ animation, onComplete }) => {
+  const lastSoundIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!animation) return;
-    const isLuxury = animation.coinCost >= 100 || animation.quantity >= 10 || (animation.comboCount || 1) >= 3;
-    try {
-      confetti({
-        particleCount: isLuxury ? 130 : 75,
-        spread: isLuxury ? 110 : 75,
-        origin: { y: 0.55 },
-        colors: ['#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4', '#fde047'],
-      });
-      if (isLuxury) {
-        setTimeout(() => {
-          confetti({
-            particleCount: 65,
-            angle: 60,
-            spread: 60,
-            origin: { x: 0.15, y: 0.65 },
-          });
-          confetti({
-            particleCount: 65,
-            angle: 120,
-            spread: 60,
-            origin: { x: 0.85, y: 0.65 },
-          });
-        }, 280);
-      }
-    } catch {
-      // ignore confetti error in headless environments
+
+    if (animation.soundEnabled !== false && lastSoundIdRef.current !== animation.id) {
+      lastSoundIdRef.current = animation.id;
+      sound8D.playGiftSound(
+        animation.giftId || animation.giftName,
+        Math.min(8, animation.comboCount || 1)
+      );
     }
 
+    const flightDurationMs = animation.quantity >= 5 ? 2150 : 1850;
     const timer = setTimeout(() => {
       onComplete();
-    }, isLuxury ? 3400 : 2500);
+    }, flightDurationMs);
     return () => clearTimeout(timer);
   }, [animation, onComplete]);
 
   if (!animation) return null;
 
-  const isLuxury = animation.coinCost >= 100 || animation.quantity >= 10;
+  const trailCount = Math.min(4, Math.max(1, animation.quantity > 1 ? 3 : 1));
   const combo = animation.comboCount || 1;
 
   return (
     <div
-      className="fixed inset-0 z-[90] pointer-events-none flex items-center justify-center p-4"
+      className="fixed inset-0 z-[95] pointer-events-none overflow-hidden"
       aria-live="polite"
     >
-      <div
-        className={`pointer-events-auto relative max-w-md w-full rounded-2xl overflow-hidden border shadow-2xl p-6 text-center transition-all duration-300 ${
-          isLuxury
-            ? 'bg-gradient-to-br from-purple-950/95 via-fuchsia-950/95 to-amber-950/95 border-amber-400/80 shadow-amber-500/40'
-            : 'bg-gradient-to-br from-slate-900/95 via-indigo-950/95 to-purple-950/95 border-cyan-400/70 shadow-cyan-500/30'
-        } backdrop-blur-md text-white animate-bounce`}
-        style={{ animationDuration: '1.6s', animationIterationCount: 1 }}
-      >
-        <button
-          type="button"
-          onClick={onComplete}
-          className="absolute top-3 right-3 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 cursor-pointer"
-          aria-label="Close gift banner"
-        >
-          <X size={14} />
-        </button>
+      <style>{`
+        @keyframes espGiftFlyArc {
+          0% {
+            transform: translate3d(10vw, 74vh, 0) scale(0.55) rotate(-18deg);
+            opacity: 0;
+          }
+          12% {
+            opacity: 1;
+          }
+          48% {
+            transform: translate3d(48vw, 34vh, 0) scale(1.28) rotate(8deg);
+            opacity: 1;
+          }
+          84% {
+            transform: translate3d(78vw, 20vh, 0) scale(1.0) rotate(-4deg);
+            opacity: 0.95;
+          }
+          100% {
+            transform: translate3d(88vw, 15vh, 0) scale(0.7) rotate(6deg);
+            opacity: 0;
+          }
+        }
+        @keyframes espGiftTrailWave {
+          0%, 100% { transform: scaleX(0.85); opacity: 0.4; }
+          50% { transform: scaleX(1.15); opacity: 0.85; }
+        }
+      `}</style>
 
-        <div className="flex items-center justify-center gap-2 mb-2">
-          {animation.contextLabel && (
-            <div className="text-[11px] font-bold tracking-wider uppercase text-amber-300 flex items-center gap-1">
-              <Sparkles size={13} />
-              <span>{animation.contextLabel}</span>
+      {Array.from({ length: trailCount }).map((_, idx) => {
+        const delayMs = idx * 140;
+        const yOffsetPx = idx === 0 ? 0 : idx === 1 ? 26 : -24;
+        const isLead = idx === 0;
+        return (
+          <div
+            key={`${animation.id}-fly-${idx}`}
+            style={{
+              top: `${yOffsetPx}px`,
+              animation: `espGiftFlyArc ${animation.quantity >= 5 ? 1950 : 1750}ms cubic-bezier(0.22, 0.8, 0.32, 1) ${delayMs}ms forwards`,
+              opacity: 0,
+            }}
+            className="absolute left-0 top-0 flex items-center gap-2 will-change-transform"
+          >
+            {/* Subtle Wind / Motion Trail behind the flying gift */}
+            <div
+              style={{ animation: 'espGiftTrailWave 0.6s ease-in-out infinite' }}
+              className="w-14 sm:w-20 h-1 rounded-full bg-gradient-to-r from-transparent via-amber-300/75 to-white/90 blur-[1px] -mr-3"
+            />
+
+            <div className="relative flex flex-col items-center">
+              <span
+                className={`select-none leading-none drop-shadow-[0_10px_22px_rgba(251,191,36,0.65)] ${
+                  isLead ? 'text-6xl sm:text-7xl' : 'text-4xl sm:text-5xl opacity-90'
+                }`}
+              >
+                {animation.giftIcon}
+              </span>
+
+              {isLead && (
+                <div className="mt-1.5 px-3 py-1 rounded-full bg-slate-950/80 border border-amber-300/50 shadow-lg backdrop-blur-xs flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-white whitespace-nowrap">
+                  <span className="text-amber-300">{animation.senderName.split(' ')[0]}</span>
+                  <span className="text-white/60">➔</span>
+                  <span className="text-cyan-300">{animation.recipientName.split(' ')[0]}</span>
+                  {animation.quantity > 1 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-black text-[10px]">
+                      ×{animation.quantity}
+                    </span>
+                  )}
+                  {combo >= 2 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white font-black text-[10px]">
+                      x{combo}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
-          )}
-          {combo >= 2 && (
-            <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-rose-500 to-amber-500 text-white text-[10px] font-black shadow">
-              🔥 COMBO x{combo}
-            </span>
-          )}
-        </div>
-
-        <div className="relative mx-auto w-24 h-24 rounded-full flex items-center justify-center bg-gradient-to-tr from-amber-400/25 via-pink-500/25 to-purple-500/25 border border-amber-300/60 shadow-inner mb-3">
-          <span className="text-6xl drop-shadow-lg select-none">{animation.giftIcon}</span>
-          <span className="absolute -bottom-2 -right-2 px-2.5 py-0.5 rounded-md bg-gradient-to-r from-amber-500 to-orange-600 text-white font-black text-sm tabular-nums shadow-lg border border-amber-200/70">
-            x{animation.quantity}
-          </span>
-        </div>
-
-        <h3 className="text-xl font-black tracking-tight text-white">
-          {animation.giftName}
-        </h3>
-        <p className="text-sm text-cyan-200 font-semibold mt-1">
-          <span className="text-amber-300 font-bold">{animation.senderName}</span>
-          {' '}➔{' '}
-          <span className="text-pink-300 font-bold">{animation.recipientName}</span>
-        </p>
-
-        <div className="mt-3 pt-2.5 border-t border-white/15 flex items-center justify-center gap-3 text-xs text-slate-200 font-mono tabular-nums">
-          <span>🪙 {animation.coinCost.toLocaleString('en-IN')} Coins</span>
-          <span className="text-white/30">·</span>
-          <span className="text-amber-300 font-bold">✨ ESP PLAY Gift Effect</span>
-        </div>
-      </div>
+          </div>
+        );
+      })}
     </div>
   );
 };

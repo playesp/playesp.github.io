@@ -494,7 +494,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     paymentAddress: '******',
     payoutUpiId: '******',
     sponsorId: 'OWNER / ESP SYSTEM',
-    sponsorName: 'SANTOSH KUMAR',
+    sponsorName: 'ESP OFFICIAL',
     chosenServiceCode: 'ESP-DIRECT',
     chosenServiceName: sponsorDetails.planName || 'VERIFIED SPONSOR',
     joiningFee: 10,

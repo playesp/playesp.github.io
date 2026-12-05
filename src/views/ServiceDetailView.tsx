@@ -183,7 +183,7 @@ export const COMPREHENSIVE_SERVICES: ComprehensiveServiceData[] = [
     ],
     activationSteps: [
       'नीचे से अपनी क्षमता अनुसार ₹10, ₹50, ₹100, ₹500 या ₹1000 का प्लान चुनें',
-      'एडमिन UPI (8877490845@SPICEPAY) पर भुगतान करें',
+      'पंजीकरण चेकआउट पर उपलब्ध आधिकारिक UPI / QR पर भुगतान करें',
       '12 अंकों का बैंक UTR नंबर सबमिट करके आईडी तुरंत एक्टिवेट करें',
     ],
     legalStatus: {
@@ -1226,15 +1226,13 @@ export const ServiceDetailView: React.FC<ServiceDetailViewProps> = ({
           </button>
 
           <a
-            href={`https://api.whatsapp.com/send?phone=91${settings.whatsappNumber}&text=${encodeURIComponent(
-              `नमस्ते Santosh Ji, मुझे ESP की सर्विस #${currentService.orderNumber} ${currentService.code} (${currentService.hindiName}) के बारे में जानना है।`
-            )}`}
+            href={settings.telegramLink || 'https://t.me/esp_official_support'}
             target="_blank"
             rel="noopener noreferrer"
             className="px-6 py-3 rounded-xs text-xs sm:text-sm font-bold bg-white text-[#2874f0] hover:bg-blue-50 transition flex items-center gap-2 cursor-pointer"
           >
-            <MessageCircle className="w-4 h-4 text-[#388e3c]" />
-            <span>WhatsApp Support</span>
+            <MessageCircle className="w-4 h-4 text-[#2874f0]" />
+            <span>Telegram Support</span>
           </a>
         </div>
       </div>

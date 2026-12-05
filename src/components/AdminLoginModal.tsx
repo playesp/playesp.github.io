@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { Lock, X, Monitor, LogOut, RefreshCw, ShieldCheck, FileSpreadsheet, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { api } from '../services/api.ts';
 import {
-  ADMIN_OWNER_EMAIL,
   getAdminFirebaseUser,
   getGoogleAccessToken,
   googleSignInForAdmin,
@@ -184,9 +183,9 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             </span>
           </div>
 
-          {firebaseAdminUser?.email && (
-            <p className="text-[11px] text-slate-600">
-              Connected: <strong className="font-mono text-[#2874f0]">{firebaseAdminUser.email}</strong>
+          {isOwnerConnected && firebaseAdminUser && (
+            <p className="text-[11px] text-emerald-700 font-semibold">
+              Connected: <span className="font-bold">Verified Owner Google Account</span>
             </p>
           )}
 
@@ -207,7 +206,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                 ? 'Connecting Google Account...'
                 : isOwnerConnected && hasSheetsToken
                 ? 'Reconnect Google Sheets & Cloud'
-                : `Sign in with Google (${ADMIN_OWNER_EMAIL})`}
+                : 'Sign in with Owner Google Account'}
             </span>
           </button>
 

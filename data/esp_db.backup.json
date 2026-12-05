@@ -26,7 +26,7 @@
       "fullAddress": "ESP Headquarters, Bihar, India",
       "paymentAddress": "8877490845@SPICEPAY",
       "payoutUpiId": "8877490845@SPICEPAY",
-      "password": "admin",
+      "password": "$scrypt$9ba80ef78f874661c59783215f43c7d0$b70bee480bf5f2468df9e7ea7e94a8f3e27ca7e145eb8dd232d8e647b9d4092c1dab1db3ce26d669cd8d4c2a2cd3738171fae196696c046bbc0d489fc16fcfd5",
       "sponsorId": "FOUNDER",
       "sponsorName": "ESP SYSTEM FOUNDER",
       "chosenServiceCode": "OES",
@@ -75,7 +75,7 @@
       "totalOnlineMinutes": 0,
       "tasksCompletedCount": 0,
       "isOnline": false,
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "taskProgress": {},
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
@@ -124,7 +124,8 @@
       "username": "santoshkumar01",
       "maxDevices": 4,
       "registeredFromHost": "playesp.github.io",
-      "updatedAt": "2026-11-24T07:58:06.291Z"
+      "updatedAt": "2026-11-24T07:58:06.291Z",
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-rahul",
@@ -135,7 +136,7 @@
       "fullAddress": "Patna, Bihar, PIN: 800001",
       "paymentAddress": "rahul987@okaxis",
       "payoutUpiId": "rahul987@okaxis",
-      "password": "password123",
+      "password": "$scrypt$9cf8d7e86631d7987b182fdf2146e7dd$ebcaf39a9dbdfb9fdebd880b424c7eec8d9502b5ad2ac4fd23f8972748a93b175d80115cc76d0ce92e4cf08a9ce49e15f5695c62d336b20c8071a82e5d869d94",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "EMO",
@@ -184,7 +185,7 @@
       "totalOnlineMinutes": 0,
       "tasksCompletedCount": 0,
       "isOnline": true,
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "taskProgress": {},
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
@@ -244,7 +245,8 @@
       "claimedGrowthTaskIds": [],
       "gamingId": "ESP10RK01",
       "username": "rahulkumar01",
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-vikas",
@@ -255,7 +257,7 @@
       "fullAddress": "Gaya, Bihar, India",
       "paymentAddress": "8877490845@SPICEPAY",
       "payoutUpiId": "8877490845@SPICEPAY",
-      "password": "password123",
+      "password": "$scrypt$c7ee4d7060817505129212d4b29ebca7$8922e6f6afbed0fe66cbe06f87ee3c9952d6021b26c11b0633c9d87ac5cd4182c8deabdd1f4218e81ed4b1b5fe821fc327255b5f97dc125f8f9f675bb7b25d07",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "REFER",
@@ -304,7 +306,7 @@
       "totalOnlineMinutes": 0,
       "tasksCompletedCount": 0,
       "isOnline": false,
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "taskProgress": {},
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
@@ -341,7 +343,8 @@
       "claimedGrowthTaskIds": [],
       "gamingId": "ESP50VK01",
       "username": "vikaskumar01",
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1793282083932-c5op",
@@ -352,7 +355,7 @@
       "fullAddress": "",
       "paymentAddress": "anita@upi",
       "payoutUpiId": "anita@upi",
-      "password": "pass",
+      "password": "$scrypt$f2b5c3ef26e78ffe018821e56f570636$2905d78edd84eddeb35e196dffa2d8a79b2ba19c9da73be32d229241939a3e45ea2454b73993d3cd3c8a4a55bf1d2ab3d7f2b3a3557d50deafe7894d4f161234",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "EMO",
@@ -403,7 +406,7 @@
       "totalOnlineMinutes": 0,
       "tasksCompletedCount": 0,
       "isOnline": false,
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "taskProgress": {},
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
@@ -436,7 +439,8 @@
         "lastGamingSubTab": "voice_room",
         "lastDashboardTab": "devices",
         "updatedAt": "2026-11-24T05:21:19.852Z"
-      }
+      },
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1793282090723-8yjn",
@@ -447,7 +451,7 @@
       "fullAddress": "",
       "paymentAddress": "ajay@upi",
       "payoutUpiId": "ajay@upi",
-      "password": "pass",
+      "password": "$scrypt$f78efe92ed3544c2f50f21c47a2e6c62$9ff8f5de6d8436efe15cab69609ff65af988f063037bb5c38cee3c2d4662baddef7a12fc76abe9ee024ab8e9133c97b4ee289cef71cd034d7837d799d8bc9d09",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "EMO",
@@ -498,7 +502,7 @@
       "totalOnlineMinutes": 0,
       "tasksCompletedCount": 0,
       "isOnline": false,
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "taskProgress": {},
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
@@ -522,7 +526,8 @@
       "gamingId": "ESP10AS02",
       "username": "ajaysingh01",
       "maxDevices": 4,
-      "activeSessions": []
+      "activeSessions": [],
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795056740849-3xd3",
@@ -534,7 +539,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "123456",
+      "password": "$scrypt$d9482cf50f91d735a110d5a192e45a73$75a932a1604ed3f284d3439a26df747cdf38b0c97d229f142e40110117e0b516f4e6870d72d969efeda513892c71b2612ad5684f5eddbdd8c232ccf63002b21a",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -565,7 +570,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 1,
@@ -655,7 +660,8 @@
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
       "username": "rainaksh01",
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795099829031-4iy1",
@@ -667,7 +673,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "123456",
+      "password": "$scrypt$7a961aa0a98312cd322e9be72d279958$6457558dd583e8a170602a962e80c499c3f8c7eaa814aa468b86a3c6ab76629d20b024d8af23da32343794b04a8f9f4916e409bfa909803f345594c84554ebbd",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -698,7 +704,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 7,
@@ -858,7 +864,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795150881949-mg48",
@@ -871,7 +878,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "Password123",
+      "password": "$scrypt$17b802797eb4fb2a955dd509b55ff3bd$61eb4ad66daffbe156f11b86d8d6a30ea3c4b81723627d6c3071316ce998a27090eaf2a3e6c61622e0474fe6b5e2bdeb131884cc64398716e929ca6fff4ea12a",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -902,7 +909,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -975,7 +982,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795150882000-zhw7",
@@ -988,7 +996,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "Password123",
+      "password": "$scrypt$5f693f77674f8235447caad4ca36bca4$d75ef29424076394f5b2761c7dc3400fa10d065375b8d59fa78f829e3ee50144ad6c3fe293ef4f20a206d140cf5acfc3e77b060d279f5607e8faeb5271402c72",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1019,7 +1027,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1092,7 +1100,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795273593294-u1ch",
@@ -1105,7 +1114,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "pass593119",
+      "password": "$scrypt$bdc42022a9ebe2a7a3346fa5f6729e70$73bc2084c066cb3c2b35787821251c9e014085334fc74e15151097cf82cd0d6998a4fa0f5ad0a4d50d76a1719bed0a8b176b933fb04efbcbcaadc4eb8c13a216",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1136,7 +1145,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1222,7 +1231,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795273593334-1k27",
@@ -1235,7 +1245,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "pass593119",
+      "password": "$scrypt$f163353e5bc7297cfd0cb87f49181a4e$e3017ac97261f8e3d118cad75af2efc4f8a6b8f5eb19da6b2715f84ec89fe25b5e70b1d6b515990f36b2debb579f84da4444113bc825964bc1ece536feb18d9a",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1266,7 +1276,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1352,7 +1362,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795273616040-1de6",
@@ -1365,7 +1376,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "pass615840",
+      "password": "$scrypt$e2c7a01c845783eaa5b18155774f93f5$47538ffa4d6a470fe7f4a2816a8056ee86640fdf7a76937701572a8452562d994e6757844ad5735578b4e9ae943236718d25b9351e04fae373775824d86a66be",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1396,7 +1407,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1482,7 +1493,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795273616080-k6ai",
@@ -1495,7 +1507,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "pass615840",
+      "password": "$scrypt$35d2857b1e583ab2008e93b14e7a50f0$47ff091f547188bc192e61fb523e1b414af7e34babadcb154f32e14cf48849fddc8694f41bc3152c8b80e59ba178acf8944159e83ab6042ab876d5ac2cd0bd5c",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1526,7 +1538,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1612,7 +1624,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795273633842-en5p",
@@ -1625,7 +1638,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "pass633681",
+      "password": "$scrypt$48fb5b6229868fd6df774d50b193124a$10e4bc9ba6b38b6dd285b0d64f9c8f5e45f5ca0b655059122fa7c6b9a065bdf64ef4295ed15fc4b1488776eafee5480a31f733ce97e6bdd5379a704615797793",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1656,7 +1669,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1742,7 +1755,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795273633874-7do7",
@@ -1755,7 +1769,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "pass633681",
+      "password": "$scrypt$b069c584f9baf856542242707511169a$bea5c6bef0838fb364402d3a940feba485a99cef3e8dafaf965c48edda4a596f25bce21be060b4aa54729aa78d09b33696b7c4d1d2bd7398c675174c678cb334",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1786,7 +1800,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -1872,7 +1886,8 @@
       "claimedActivenessChests": [],
       "claimedFamilyTaskIds": [],
       "claimedGrowthTaskIds": [],
-      "maxDevices": 4
+      "maxDevices": 4,
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795504729302",
@@ -1885,7 +1900,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "123456",
+      "password": "$scrypt$c5e18dd519fe7a5a88e4ea471bdf81c0$cf14deb5d18f00fb74db71fb6788e5d235d0315d3b3dbd75ccf7ac4b14bfa522f7f4d8241c83fd555c54d51f89c22669ada0b556d92c3c256a1ad29b07a29c35",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -1915,11 +1930,8 @@
         "default_dark"
       ],
       "roomTheme": "default_dark",
-      "taskProgress": {
-        "voice_joined": 1,
-        "gift_sent": 1
-      },
-      "taskProgressDate": "2026-12-02",
+      "taskProgress": {},
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -2060,7 +2072,7 @@
         "normal"
       ],
       "claimedEventIds": [],
-      "todayActiveness": 5,
+      "todayActiveness": 0,
       "claimedActivenessChests": [],
       "claimedGrowthTaskIds": [],
       "claimedFamilyTaskIds": [],
@@ -2103,7 +2115,8 @@
       "lastDailySpin": "",
       "isFrozen": false,
       "frozenReason": "",
-      "frozenAt": ""
+      "frozenAt": "",
+      "profileSetupCompleted": true
     },
     {
       "id": "usr-1795525738012",
@@ -2116,7 +2129,7 @@
       "fullAddress": "",
       "paymentAddress": "",
       "payoutUpiId": "",
-      "password": "shakti@12",
+      "password": "$scrypt$2d56a19926499efe74082df663df10e5$20498dbcb1d43f803cdd39cd16d34887a5d6cd2b922e41d3c5389a61c6fec7e0e8f6cf45623fd92f0779eac4249ad1cdc9b8b81564d61742388cfc544700b558",
       "sponsorId": "EMO-MOM-MMO",
       "sponsorName": "SANTOSH KUMAR",
       "chosenServiceCode": "GAME",
@@ -2147,7 +2160,7 @@
       ],
       "roomTheme": "default_dark",
       "taskProgress": {},
-      "taskProgressDate": "2026-12-02",
+      "taskProgressDate": "2026-12-03",
       "claimedTaskIds": [],
       "claimedChestMilestones": [],
       "tasksCompletedCount": 0,
@@ -2245,7 +2258,8 @@
       "claimedGrowthTaskIds": [],
       "claimedFamilyTaskIds": [],
       "maxDevices": 4,
-      "updatedAt": "2026-11-24T13:08:58.044Z"
+      "updatedAt": "2026-11-24T13:08:58.044Z",
+      "profileSetupCompleted": true
     }
   ],
   "referrals": [
@@ -3377,7 +3391,6 @@
       "type": "system"
     }
   ],
-  "adminMasterKey": "RAINAKSH",
   "moments": [
     {
       "id": "moment-1795402530964-brw0",
@@ -13379,5 +13392,29 @@
   ],
   "terminatedAdminTokens": [
     "esp_adm_1795615912007_bckkv9g8"
-  ]
+  ],
+  "adminMasterKeyHash": "$scrypt$3a768f6359ac29e751bb7a3ef0e1b34b$360a5c9994c63a452d5ba7916343785424fc27f396a438e1ad451b51d720adf21c5ec8b118d4c70e5cb24f511a1533f33f01bbec93648e29e71536efabc27776",
+  "voiceRooms": [],
+  "dmMessages": [],
+  "clans": [],
+  "friendRequests": [],
+  "adminIntakeRsaKeys": {
+    "publicKeyJwk": {
+      "kty": "RSA",
+      "n": "2HiCjZxPs45F84Cf9E9s-Zio0hBzItdA8rtyA-yNcEfV2KL4LC-CNHlY7GPIDdo8JNfPWczCb9yV0eeD0PD5OplekgBc3ui3cFXCJNQyk9CU4ipj2YGDVf4KZgPvaBcTGxvnJu4l-9V2GWDrfuuj_nauolsIIpwmeg2yGrX22ouyU1qeAC2sO9554agsImUx7IVx5g5H6i8KtybNCN6Ecr-xT_xvaGVV82jkz6284GbVuxHtrS9JtIB8cYJJ-P08OWL0jXQeLxbVqlQ13dWi5F7UAl2rV0mmlPabR_TIUDhvTGTY3ao5pUFP3LFyj-aLcozkSg0TxRmkhcD7ngI9wQ",
+      "e": "AQAB"
+    },
+    "privateKeyJwk": {
+      "kty": "RSA",
+      "n": "2HiCjZxPs45F84Cf9E9s-Zio0hBzItdA8rtyA-yNcEfV2KL4LC-CNHlY7GPIDdo8JNfPWczCb9yV0eeD0PD5OplekgBc3ui3cFXCJNQyk9CU4ipj2YGDVf4KZgPvaBcTGxvnJu4l-9V2GWDrfuuj_nauolsIIpwmeg2yGrX22ouyU1qeAC2sO9554agsImUx7IVx5g5H6i8KtybNCN6Ecr-xT_xvaGVV82jkz6284GbVuxHtrS9JtIB8cYJJ-P08OWL0jXQeLxbVqlQ13dWi5F7UAl2rV0mmlPabR_TIUDhvTGTY3ao5pUFP3LFyj-aLcozkSg0TxRmkhcD7ngI9wQ",
+      "e": "AQAB",
+      "d": "QVZWaXHFqLeHq5CmNvKGPOv0ALuQVPLNmrYzGrYalspH5ISEDaolTbtWuLsBVhUJ1EEDR-KCyYq1-c48PiONxj8miUDsxydMvu5TlBQsU-tAFOegjbUGtDziXJpRd4SHcsZARcLZ2iI67DwRuJRdQmAGI-EAGpoxDuP1XxSPNrUncafr8VHgCe8J7jNKnWlMbanApoMPRQU5f2eUsKplsmbQybtLawUsAZjfJRwI7Va_U3O9JG85S_tiofkf83XEdpPGsiSySA7C1wyLiWR3W3H_VU9xZQxwENhCsqv0eRXsirmKH_r5NM7PfPX5LRvHbTxDnZDUahexAQEFebUqlQ",
+      "p": "8E95mvMhcvtTgxo4S13Azjfo_8jsVhXoqCNGyDyaRXAgFADz6UVebSEMqXG2Svoovy6WRYRTlM9jESd8uMCKiFgpZIQw9EEu-Gu_cj4lO8K3qdLZO45t4EqmHTxRjp_XzP5E9hK6lP3OIs8PpqC3sHiD_p2QTDE77YPeSl--6R8",
+      "q": "5pqUmKduiYTjEqpUB6LM-gzEiP3HURDzxXulrSCoiipVwPFwEZRm1UUQctXh1O_96hq2K-4L3b_SLlQ8Y6vJydZgaP343CPOsaVzJZ6GN1NvZt2Fg79PRyJikJ4hG4V1JsSkyUpzE6hyOjfKRsn2l0CmE4CpOMD-EWIeqHWUnR8",
+      "dp": "uslLgEES8sifNPwgXZRV1PRoSsjlylPlLyucTO-uCeMJTAMhk2Oz7acOrHYSd1zSZyfS7d3ZCYXZPvAuZXxjMW81XUfStUglNjqp6Cad0kGbeIjHCR_AD-J2E6tayT09A71v5MTR-hT9MNk5FQ8_OA-0qSfXjSGHryockjqxrYk",
+      "dq": "lKHzvwTD4U1OkpxINve-yDhsgKOZ0W1swc-1dIZFO3CX_xlfE2WkdjfipzGmMnpRHZAD9QKkkVPu47-VgOSb1kUftOxld3Z45dVvB0NK3OQhPJrxUH6BWacXAoF5c2SsosVCNR-QVo5Oual17fSExO59XLqj15nE6G1mt0u58x8",
+      "qi": "i2yb-6fCL5oE6h91HJsNpZOASEB8ulQ4i1xZv-eHOlaQZ0OE3oPlmLrJw-Qj83w18G195JE6pyE104zZiKoJnMXJkIqxALMPe9eJNRhuFZUWtPN23DLXgg8wyiY4sQuHoIGJz3hUpQqEI5XJdsMPqTWXM8WyCnxYlN3BJi1BLjs"
+    },
+    "createdAt": "2026-12-03T09:37:23.142Z"
+  }
 }

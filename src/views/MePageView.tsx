@@ -192,6 +192,8 @@ export const MePageView: React.FC<MePageViewProps> = ({
     count: g.count,
     coinCost: g.coinCost,
     charmValue: g.charmValue,
+    lastReceivedAt: g.lastReceivedAt,
+    lastSenderName: g.lastSenderName,
   }));
 
   const handleCopyUserId = () => {
@@ -943,7 +945,7 @@ export const MePageView: React.FC<MePageViewProps> = ({
             <div>
               <div className="text-sm font-bold text-slate-800">Gift Sent &amp; Received History</div>
               <div className="text-[10px] text-slate-500 font-semibold tabular-nums">
-                Sent: {profileBundle?.giftHistory?.totalSentCount ?? sentGifts.length} · Received: {profileBundle?.giftHistory?.totalReceivedCount ?? receivedGifts.length}
+                Sent: {profileBundle?.giftHistory?.totalSentCount ?? sentGifts.length} · Recv: {profileBundle?.giftHistory?.totalReceivedCount ?? receivedGifts.length} · +{Number(profileBundle?.giftHistory?.totalReceivedCharms || 0).toLocaleString()}✨ · +{Number(profileBundle?.giftHistory?.totalReceivedCoinsReturn || 0).toLocaleString()}🪙 Return
               </div>
             </div>
           </div>
@@ -1677,11 +1679,11 @@ export const MePageView: React.FC<MePageViewProps> = ({
                     <div className="font-black text-slate-900">ESP PLAY Official Helpdesk</div>
                     <div className="flex items-center gap-2 text-slate-700">
                       <Phone className="w-3.5 h-3.5 text-[#2874f0]" />
-                      <span>{settings.supportPhone}</span>
+                      <span>24×7 In-App Helpdesk Ticket &amp; Live Chat Club</span>
                     </div>
                     <div className="flex items-center gap-2 text-slate-700">
                       <Mail className="w-3.5 h-3.5 text-[#2874f0]" />
-                      <span>{settings.supportEmail}</span>
+                      <span>Telegram Official Desk &amp; Portal Verification</span>
                     </div>
                   </div>
                   <button

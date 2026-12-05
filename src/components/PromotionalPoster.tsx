@@ -292,7 +292,7 @@ export const PromotionalPoster: React.FC<PromotionalPosterProps> = ({ user }) =>
 
         ctx.fillStyle = '#94A3B8';
         ctx.font = '20px sans-serif';
-        ctx.fillText('Official Platform: EARNING SYSTEM PLATFORM (ESP) | Support: ioisplatform@gmail.com', 80, 1280);
+        ctx.fillText('Official Platform: EARNING SYSTEM PLATFORM (ESP) | Portal: playesp.github.io', 80, 1280);
 
         const link = document.createElement('a');
         link.download = `ESP_${selectedType.toUpperCase()}_Poster_${user.userId}.png`;

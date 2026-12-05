@@ -223,6 +223,9 @@ class Sound8DService {
         osc.stop(now + delaySec + durationSec + 0.02);
       };
 
+      // Stereo left-to-right flying swoosh when gift launches across screen
+      scheduleTone(230, 0, 0.24, 'sine', 0.14, -0.85, 760);
+
       if (key.includes('red_packet') || key.includes('blue_packet') || key.includes('packet')) {
         // Festive Coin Rain & Jingle
         const freqs = key.includes('blue')

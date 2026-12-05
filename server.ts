@@ -11,6 +11,11 @@ import {
   restoreDatabaseFromFirestore,
   syncServerCloudSnapshot,
   scheduleServerCloudSnapshot,
+  syncRecipientGiftInboxRest,
+  setActiveAdminDirPassword,
+  syncAdminDirectorySnapshot,
+  ensureServerIntakeRsaKeys,
+  pullSealedRegistrationsIntoDb,
 } from './server/firestoreSync.ts';
 import type { 
   UserProfile, 
@@ -158,6 +163,8 @@ const REDACTED_RESPONSE_KEYS = new Set([
   'adminMasterKey',
   'adminMasterKeyHash',
   'terminatedAdminTokens',
+  'otpHash',
+  'passwordResetOtps',
 ]);
 
 function stripSecretsFromResponsePayload(value: any, callerToken?: string, depth = 0): any {
@@ -340,6 +347,30 @@ interface Database {
   adminMasterKeyHash?: string;
   adminSessions?: AdminSession[];
   terminatedAdminTokens?: string[];
+  passwordResetOtps?: Array<{
+    id: string;
+    userId: string;
+    otpHash: string;
+    verifyTargetMasked: string;
+    expiresAt: string;
+    createdAt: string;
+    attempts: number;
+    used: boolean;
+  }>;
+  paymentGatewayOrders?: Array<{
+    id: string;
+    razorpayOrderId: string;
+    razorpayPaymentId?: string;
+    userId: string;
+    purpose: 'coin_recharge' | 'joining' | 'plan_upgrade';
+    packId?: string;
+    coins: number;
+    bonusCoins: number;
+    amountInr: number;
+    status: 'created' | 'paid' | 'failed';
+    createdAt: string;
+    paidAt?: string;
+  }>;
 }
 
 
@@ -509,13 +540,13 @@ const DEFAULT_SERVICES: ServiceItem[] = [
 const DEFAULT_SETTINGS: PlatformSettings = {
   ownerName: 'SANTOSH KUMAR',
   ownerSponsorId: 'EMO-MOM-MMO',
-  adminUpiId: '8877490845@SPICEPAY',
-  adminPayeeName: 'VIKAS KUMAR',
+  adminUpiId: '',
+  adminPayeeName: 'ESP PLATFORM',
   adminQrCodeUrl: '',
   contactAddress: 'ESP Corporate Office, Near City Center, Bihar, India (Operating Pan-India - PIN: 800001)',
-  supportPhone: '+91 8877490845',
-  supportEmail: 'ioisplatform@gmail.com',
-  whatsappNumber: '8877490845',
+  supportPhone: '',
+  supportEmail: '',
+  whatsappNumber: '',
   telegramUsername: '@espplatform_official',
   telegramLink: 'https://t.me/espplatform_official',
   minWithdrawal: 50,
@@ -563,7 +594,7 @@ const DEFAULT_CHAT_ROOMS: ChatRoom[] = [
     id: 'room-support',
     name: 'Founder & Admin 24x7 Helpdesk',
     hindiName: 'फाउंडर मार्गदर्शन एवं हेल्पलाइन',
-    description: 'Official WhatsApp +91 8877490845 & Support Desk channel.',
+    description: 'Official ESP 24x7 Support & Verification Helpdesk channel.',
     category: 'help',
     membersCount: 1,
     lastMessage: 'Admin verifies 12-digit UTR payments manually.',
@@ -1206,6 +1237,80 @@ function requireUserSession(
   return true;
 }
 
+function findAuthenticatedCaller(
+  req: express.Request,
+  database: Database
+): { isAdmin: boolean; user?: UserProfile; sessionToken: string } | null {
+  if (isAdminRequestAuthorized(req)) {
+    return { isAdmin: true, sessionToken: '' };
+  }
+  const token = String(
+    req.headers['x-session-token'] ||
+      req.body?.sessionToken ||
+      req.body?.currentSessionToken ||
+      req.query?.token ||
+      ''
+  ).trim();
+  if (!token) return null;
+  for (const u of database.users) {
+    if (Array.isArray(u.terminatedTokens) && u.terminatedTokens.includes(token)) {
+      continue;
+    }
+    const sess = Array.isArray(u.activeSessions) ? u.activeSessions.find(s => s.token === token) : undefined;
+    if (sess) {
+      sess.lastActive = new Date().toISOString();
+      return { isAdmin: false, user: u, sessionToken: token };
+    }
+  }
+  return null;
+}
+
+function buildPublicPlayerSnapshot(u: UserProfile) {
+  return {
+    id: u.id,
+    userId: u.userId,
+    gamingId: u.gamingId || `GAME-${u.userId}`,
+    username: u.username || '',
+    fullName: u.fullName,
+    chosenServiceName: u.chosenServiceName || u.chosenServiceCode,
+    chosenServiceCode: u.chosenServiceCode,
+    joiningDate: u.joiningDate,
+    status: u.status,
+    accountType: u.accountType || 'business',
+    coins: u.coins || 0,
+    charms: u.charms || 0,
+    gameLevel: u.gameLevel || 1,
+    gameXp: u.gameXp || 0,
+    vipTier: u.vipTier || 'none',
+    vipTitle: u.vipTitle || '',
+    frameType: u.frameType || 'standard',
+    unlockedFrames: u.unlockedFrames || ['standard'],
+    roomAddress: u.roomAddress || '',
+    personalRoomId: u.personalRoomId || u.roomAddress || '',
+    isVipRoom: Boolean(u.isVipRoom),
+    vipRoomLabel: u.vipRoomLabel || '',
+    houseName: u.houseName || `${u.fullName} Gaming House`,
+    clanName: u.clanName || 'Royal Warriors ESP',
+    clanRole: u.clanRole || 'Member',
+    loginStreak: u.loginStreak || 0,
+    avatar: u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${u.userId}`,
+    coverPhoto: u.coverPhoto || '',
+    bio: u.bio || '',
+    gender: u.gender || 'male',
+    location: u.location || 'India',
+    friendsCount: (u.friendsList || []).length,
+    isOnline: Boolean(u.isOnline),
+    liveMood: u.liveMood || undefined,
+    activeRelationships: (u.activeRelationships || []).filter(b => b.status === 'accepted'),
+    ownedRelationshipTokens: u.ownedRelationshipTokens || [],
+    familyId: u.familyId || '',
+    familyRole: u.familyRole || 'Member',
+    familyCoinsContributed: u.familyCoinsContributed || 0,
+    receivedGifts: u.receivedGifts || {},
+    role: u.role,
+  };
+}
+
 function getUserGiftIdentitySet(user?: UserProfile, fallbackId?: string): Set<string> {
   const ids = new Set<string>();
   const candidates = [
@@ -1250,6 +1355,7 @@ function normalizeGiftRecordForLedger(g: GiftHistoryRecord): GiftHistoryRecord {
     charmValue,
     unitCoinCost: g.unitCoinCost ?? Math.max(1, Math.round(coinCost / qty)),
     cashbackCoins: Math.max(0, Math.round(Number(g.cashbackCoins) || 0)),
+    recipientCoinsReturn: Math.max(0, Math.round(Number(g.recipientCoinsReturn) || 0)),
     coinsSpent: coinCost,
     charmsEarned: charmValue,
     ledgerVerified: g.ledgerVerified ?? true,
@@ -1297,6 +1403,8 @@ function buildUserGiftLedgerPayload(
   const totalSentCoins = allSentFull.reduce((s, x) => s + (Number(x.coinCost) || 0), 0);
   const totalCashbackCoins = allSentFull.reduce((s, x) => s + (Number(x.cashbackCoins) || 0), 0);
   const totalReceivedCharms = allRecvFull.reduce((s, x) => s + (Number(x.charmValue) || 0), 0);
+  const totalReceivedCoinsReturn = allRecvFull.reduce((s, x) => s + (Number(x.recipientCoinsReturn) || 0), 0);
+  const totalReceivedGiftItems = allRecvFull.reduce((s, x) => s + Math.max(1, Number(x.quantity) || 1), 0);
 
   // Optional filtering for API query parameters
   const ctxFilter = String(options?.context || 'all').trim().toLowerCase();
@@ -1338,6 +1446,8 @@ function buildUserGiftLedgerPayload(
     all,
     totalSentCoins,
     totalReceivedCharms,
+    totalReceivedCoinsReturn,
+    totalReceivedGiftItems,
     totalSentCount: allSentFull.length,
     totalReceivedCount: allRecvFull.length,
     totalCashbackCoins,
@@ -1564,13 +1674,13 @@ function loadDatabase(): Database {
       normalizeUserRecord({
         id: 'usr-admin',
         userId: 'EMO-MOM-MMO',
-        gamingId: 'GAME-887749',
+        gamingId: 'GAME-FOUNDER',
         fullName: 'SANTOSH KUMAR',
-        phone: '8877490845',
-        email: 'ioisplatform@gmail.com',
+        phone: '0000000000',
+        email: 'founder@esp.local',
         fullAddress: 'ESP Headquarters, Bihar, India',
-        paymentAddress: '8877490845@SPICEPAY',
-        payoutUpiId: '8877490845@SPICEPAY',
+        paymentAddress: '',
+        payoutUpiId: '',
         password: initialFounderPass ? hashPassword(initialFounderPass) : '',
         profileSetupCompleted: true,
         sponsorId: 'FOUNDER',
@@ -1616,10 +1726,10 @@ function loadDatabase(): Database {
         },
         initialFormData: {
           fullName: 'SANTOSH KUMAR',
-          phone: '8877490845',
-          email: 'ioisplatform@gmail.com',
+          phone: '0000000000',
+          email: 'founder@esp.local',
           fullAddress: 'ESP Headquarters, Bihar, India',
-          paymentAddress: '8877490845@SPICEPAY',
+          paymentAddress: '',
           chosenServiceCode: 'OES',
           joiningFee: 1000,
           joiningDate: '2024-03-01',
@@ -2107,6 +2217,7 @@ function sanitizeUserForClient(user: UserProfile, currentSessionToken?: string):
   const {
     password: _pwd,
     terminatedTokens: _revoked,
+    initialFormData: _initial,
     ...rest
   } = user as UserProfile & { passwordHash?: string };
   delete (rest as any).passwordHash;
@@ -2122,6 +2233,16 @@ function sanitizeUserForClient(user: UserProfile, currentSessionToken?: string):
     maxDevices: MAX_DEVICE_SESSIONS,
     activeSessions,
   };
+}
+
+function sanitizeUserForRequest(user: UserProfile, req: express.Request): UserProfile {
+  const tok = String(
+    req.headers['x-session-token'] ||
+      (req.body && (req.body as any).sessionToken) ||
+      (req.query && (req.query as any).token) ||
+      ''
+  ).trim();
+  return sanitizeUserForClient(user, tok);
 }
 
 function migratePlaintextPasswords(database: Database): number {
@@ -2233,9 +2354,20 @@ function parseDeviceInfo(userAgent: string = '', clientInfo?: any): {
 
 // ======================== ROUTES ========================
 
-// 1. Settings
-app.get('/api/settings', (_req, res) => {
-  res.json({ success: true, settings: db.settings });
+// 1. Settings (strip personal contact fields for non-admin public calls)
+app.get('/api/settings', (req, res) => {
+  if (isAdminRequestAuthorized(req)) {
+    return res.json({ success: true, settings: db.settings });
+  }
+  return res.json({
+    success: true,
+    settings: {
+      ...db.settings,
+      supportPhone: '',
+      supportEmail: '',
+      whatsappNumber: '',
+    },
+  });
 });
 
 app.post('/api/settings', (req, res) => {
@@ -2352,7 +2484,7 @@ app.delete('/api/services/:id', (req, res) => {
   res.json({ success: true, message: 'Service removed successfully', services: db.services });
 });
 
-// 3. Public Sponsor Lookup (Works with BOTH User ID & Unique @Username)
+// 3. Public Sponsor Lookup (Works with BOTH User ID & Unique @Username — strictly non-PII)
 app.get('/api/sponsor/check', (req, res) => {
   const sponsorRef = (req.query.id as string || '').trim();
   if (!sponsorRef || sponsorRef.toUpperCase() === db.settings.ownerSponsorId) {
@@ -2363,26 +2495,20 @@ app.get('/api/sponsor/check', (req, res) => {
       sponsorUsername: owner?.username || '',
       sponsorName: db.settings.ownerName,
       isOwner: true,
-      maskedPhone: maskString(db.settings.whatsappNumber, 'phone'),
-      maskedEmail: maskString(db.settings.supportEmail, 'email'),
     });
   }
 
   const found = findUserBySponsorRef(db.users, sponsorRef);
   if (found) {
-    const priv = found.privacySettings || { showPhone: false, showEmail: false, showAddress: false };
     return res.json({
       valid: true,
       sponsorId: found.userId,
       sponsorUsername: found.username || '',
       sponsorName: found.fullName,
       isOwner: found.userId === db.settings.ownerSponsorId,
-      maskedPhone: priv.showPhone ? found.phone : maskString(found.phone, 'phone'),
-      maskedEmail: priv.showEmail ? found.email : maskString(found.email, 'email'),
       planName: found.chosenServiceName,
       joiningDate: found.joiningDate,
       status: found.status,
-      isMasked: !priv.showPhone,
     });
   }
 
@@ -3593,11 +3719,15 @@ app.post('/api/admin/auth/bootstrap', (req, res) => {
   }
   db.adminMasterKeyHash = hashPassword(cleanPass);
   delete db.adminMasterKey;
+  setActiveAdminDirPassword(cleanPass);
   const result = createAdminSession(req, {
     deviceId: deviceId || req.body?.deviceInfo?.deviceId,
     replaceOldestDevice: false,
   });
   saveDatabase(db);
+  void ensureServerIntakeRsaKeys(db)
+    .then(() => syncAdminDirectorySnapshot(db, cleanPass))
+    .catch(() => {});
   return res.json({
     success: true,
     adminToken: result.adminToken,
@@ -3616,6 +3746,8 @@ app.post('/api/admin/auth/login', (req, res) => {
     return res.status(401).json({ success: false, message: 'गलत Admin Password! कृपया सही एडमिन पासवर्ड दर्ज करें।' });
   }
 
+  setActiveAdminDirPassword(String(adminPassword || '').trim());
+
   const result = createAdminSession(req, {
     deviceId: deviceId || req.body?.deviceInfo?.deviceId,
     replaceSessionId,
@@ -3633,6 +3765,9 @@ app.post('/api/admin/auth/login', (req, res) => {
   }
 
   saveDatabase(db);
+  void ensureServerIntakeRsaKeys(db)
+    .then(() => syncAdminDirectorySnapshot(db, String(adminPassword || '').trim()))
+    .catch(() => {});
   return res.json({
     success: true,
     adminToken: result.adminToken,
@@ -3874,6 +4009,247 @@ app.post('/api/auth/forget-id', (req, res) => {
   });
 });
 
+function maskIdentityForOtpNotice(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (clean.includes('@')) {
+    const [local, domain] = clean.split('@');
+    const vis = local.slice(0, 2);
+    return `${vis}***@${domain || '***'}`;
+  }
+  const digits = clean.replace(/\D/g, '');
+  if (digits.length >= 6) {
+    return `${'*'.repeat(Math.max(2, digits.length - 4))}${digits.slice(-4)}`;
+  }
+  return '***verified';
+}
+
+// 5.0.1b Step 1: Request 6-Digit OTP for Password Reset
+app.post('/api/auth/request-reset-otp', async (req, res) => {
+  try {
+    const { identifier, verifyPhone } = req.body || {};
+    if (!identifier || !verifyPhone) {
+      return res.status(400).json({
+        success: false,
+        message: 'कृपया अपनी आईडी और रजिस्टर्ड मोबाइल नंबर या ईमेल दर्ज करें।',
+      });
+    }
+
+    const cleanVerify = String(verifyPhone).trim().toLowerCase();
+    const verifyDigits = normalizePhoneDigits(cleanVerify);
+    const candidates = db.users.filter(u => matchesUserIdentifier(u, identifier));
+
+    if (candidates.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'इस आईडी या नंबर से कोई खाता नहीं मिला।',
+      });
+    }
+
+    const verifiedUser = candidates.find(u => {
+      const userPhoneDigits = normalizePhoneDigits(u.phone || '');
+      const isPhoneMatch = verifyDigits.length === 10 && userPhoneDigits === verifyDigits;
+      const isExactPhoneMatch = (u.phone || '').trim().toLowerCase() === cleanVerify;
+      const isEmailMatch = (u.email || '').trim().toLowerCase() === cleanVerify;
+      return isPhoneMatch || isExactPhoneMatch || isEmailMatch;
+    });
+
+    if (!verifiedUser) {
+      return res.status(403).json({
+        success: false,
+        message: 'वेरिफिकेशन असफल! दर्ज किया गया मोबाइल नंबर या ईमेल इस खाते से मेल नहीं खाता।',
+      });
+    }
+
+    if (!Array.isArray(db.passwordResetOtps)) db.passwordResetOtps = [];
+    const now = Date.now();
+    db.passwordResetOtps = db.passwordResetOtps.filter(
+      o => !o.used && new Date(o.expiresAt).getTime() > now - 5 * 60 * 1000
+    );
+
+    const recentOtp = db.passwordResetOtps.find(
+      o => o.userId === verifiedUser.userId && !o.used && now - new Date(o.createdAt).getTime() < 30_000
+    );
+    if (recentOtp) {
+      const waitSec = Math.max(1, Math.ceil((30_000 - (now - new Date(recentOtp.createdAt).getTime())) / 1000));
+      return res.status(429).json({
+        success: false,
+        message: `कृपया नया OTP मांगने से पहले ${waitSec} सेकंड प्रतीक्षा करें।`,
+      });
+    }
+
+    const otp = String(crypto.randomInt(100000, 999999));
+    const resetToken = `rst_${crypto.randomBytes(16).toString('hex')}`;
+    const maskedTarget = maskIdentityForOtpNotice(String(verifyPhone));
+
+    db.passwordResetOtps.unshift({
+      id: resetToken,
+      userId: verifiedUser.userId,
+      otpHash: hashPassword(otp),
+      verifyTargetMasked: maskedTarget,
+      expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
+      createdAt: new Date(now).toISOString(),
+      attempts: 0,
+      used: false,
+    });
+    if (db.passwordResetOtps.length > 100) {
+      db.passwordResetOtps = db.passwordResetOtps.slice(0, 100);
+    }
+
+    let deliveryMode: 'sms' | 'preview' = 'preview';
+    const fast2SmsKey = String(process.env.FAST2SMS_API_KEY || '').trim();
+    const userDigits = normalizePhoneDigits(verifiedUser.phone || '');
+    if (fast2SmsKey && userDigits.length === 10) {
+      try {
+        const smsRes = await fetch('https://www.fast2sms.com/dev/bulkV2', {
+          method: 'POST',
+          headers: {
+            authorization: fast2SmsKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            route: 'otp',
+            variables_values: otp,
+            numbers: userDigits,
+          }),
+        });
+        if (smsRes.ok) {
+          deliveryMode = 'sms';
+        }
+      } catch {
+        deliveryMode = 'preview';
+      }
+    }
+
+    saveDatabase(db);
+    return res.json({
+      success: true,
+      resetToken,
+      deliveryMode,
+      maskedTarget,
+      expiresInSeconds: 600,
+      ...(deliveryMode === 'preview' ? { previewOtp: otp } : {}),
+      message:
+        deliveryMode === 'sms'
+          ? `✅ 6-अंक का सत्यापन OTP आपके रजिस्टर्ड मोबाइल (${maskedTarget}) पर भेज दिया गया है।`
+          : `✅ 6-अंक का सत्यापन OTP तैयार है (${maskedTarget})। नीचे कोड दर्ज करें।`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'OTP बनाने में त्रुटि' });
+  }
+});
+
+// 5.0.1c Step 2: Verify 6-Digit OTP and Set New Password
+app.post('/api/auth/verify-reset-otp', (req, res) => {
+  const { resetToken, identifier, verifyPhone, otp, newPassword } = req.body || {};
+  const cleanOtp = String(otp || '').trim();
+  const rawResetPass = String(newPassword || '').trim();
+
+  if (!cleanOtp || !/^\d{6}$/.test(cleanOtp)) {
+    return res.status(400).json({
+      success: false,
+      message: 'कृपया 6-अंकों का वैध OTP दर्ज करें।',
+    });
+  }
+  if (rawResetPass.length < 4) {
+    return res.status(400).json({
+      success: false,
+      message: 'नया पासवर्ड कम से कम 4 अक्षरों का होना चाहिए।',
+    });
+  }
+
+  if (!Array.isArray(db.passwordResetOtps)) db.passwordResetOtps = [];
+  const now = Date.now();
+  let otpRecord = resetToken
+    ? db.passwordResetOtps.find(o => o.id === String(resetToken).trim())
+    : undefined;
+
+  if (!otpRecord && identifier) {
+    const candidate = db.users.find(u => matchesUserIdentifier(u, identifier));
+    if (candidate) {
+      otpRecord = db.passwordResetOtps.find(o => o.userId === candidate.userId && !o.used);
+    }
+  }
+
+  if (!otpRecord || otpRecord.used) {
+    return res.status(400).json({
+      success: false,
+      message: 'अमान्य या पहले से उपयोग किया गया OTP। कृपया नया OTP मांगें।',
+    });
+  }
+
+  if (new Date(otpRecord.expiresAt).getTime() < now) {
+    otpRecord.used = true;
+    saveDatabase(db);
+    return res.status(400).json({
+      success: false,
+      message: 'OTP की समय-सीमा (10 मिनट) समाप्त हो गई है। कृपया नया OTP मांगें।',
+    });
+  }
+
+  if (otpRecord.attempts >= 5) {
+    otpRecord.used = true;
+    saveDatabase(db);
+    return res.status(429).json({
+      success: false,
+      message: 'अधिकतम गलत प्रयास पूरे हो गए। कृपया नया OTP मांगें।',
+    });
+  }
+
+  if (!isPasswordMatch(otpRecord.otpHash, cleanOtp)) {
+    otpRecord.attempts += 1;
+    saveDatabase(db);
+    return res.status(403).json({
+      success: false,
+      message: `गलत OTP! (${Math.max(0, 5 - otpRecord.attempts)} प्रयास शेष)`,
+    });
+  }
+
+  const verifiedUser = db.users.find(u => u.userId === otpRecord!.userId);
+  if (!verifiedUser) {
+    return res.status(404).json({ success: false, message: 'खाता नहीं मिला।' });
+  }
+
+  if (verifyPhone) {
+    const cleanVerify = String(verifyPhone).trim().toLowerCase();
+    const verifyDigits = normalizePhoneDigits(cleanVerify);
+    const userPhoneDigits = normalizePhoneDigits(verifiedUser.phone || '');
+    const okMatch =
+      (verifyDigits.length === 10 && userPhoneDigits === verifyDigits) ||
+      (verifiedUser.phone || '').trim().toLowerCase() === cleanVerify ||
+      (verifiedUser.email || '').trim().toLowerCase() === cleanVerify;
+    if (!okMatch) {
+      return res.status(403).json({
+        success: false,
+        message: 'खाता पहचान वेरिफिकेशन मेल नहीं खाता।',
+      });
+    }
+  }
+
+  otpRecord.used = true;
+  db.passwordResetOtps.forEach(o => {
+    if (o.userId === verifiedUser.userId) o.used = true;
+  });
+
+  verifiedUser.password = hashPassword(rawResetPass);
+  if (!verifiedUser.editHistory) verifiedUser.editHistory = [];
+  verifiedUser.editHistory.unshift({
+    date: new Date().toISOString(),
+    field: 'password',
+    oldValue: '********',
+    newValue: '******** (Verified OTP Reset)',
+  });
+
+  saveDatabase(db);
+  scheduleUserFirestoreSync(db, verifiedUser.userId, rawResetPass);
+
+  return res.json({
+    success: true,
+    userId: verifiedUser.userId,
+    fullName: verifiedUser.fullName,
+    message: '✅ OTP सत्यापन सफल! पासवर्ड अपडेट हो गया है। अब नए पासवर्ड से लॉगिन करें।',
+  });
+});
+
 // 5.0.2 Forget Password Reset (Verify Identity with Registered Phone/Email and set New Password)
 app.post('/api/auth/forget-password', (req, res) => {
   const { identifier, verifyPhone, newPassword } = req.body;
@@ -3974,22 +4350,20 @@ app.get('/api/auth/verify-session', (req, res) => {
     });
   }
 
+  const isAdminCaller = isAdminRequestAuthorized(req);
   const currentSession = sessionToken ? user.activeSessions.find(s => s.token === sessionToken) : undefined;
-  const deviceIdHeader = String(req.headers['x-device-id'] || req.query.deviceId || '').trim();
-  if (sessionToken && !currentSession) {
-    // Re-attach session only if within 4-device limit or same deviceId
-    const attachRes = createSessionForUser(user, req, { preferredToken: sessionToken, deviceId: deviceIdHeader });
-    if (attachRes.limitReached) {
-      return res.status(409).json({
-        success: false,
-        valid: false,
-        sessionTerminated: true,
-        code: 'DEVICE_LIMIT_REACHED',
-        message: `अधिकतम ${MAX_DEVICE_SESSIONS} डिवाइस लॉगिन सीमा पूरी हो चुकी है।`,
-      });
-    }
-    saveDatabase(db);
-  } else if (currentSession) {
+
+  if (!isAdminCaller && (!sessionToken || !currentSession)) {
+    return res.status(401).json({
+      success: false,
+      valid: false,
+      sessionTerminated: false,
+      code: sessionToken ? 'INVALID_SESSION' : 'SESSION_REQUIRED',
+      message: 'सुरक्षित सेशन सत्यापन असफल। कृपया दोबारा लॉगिन करें।',
+    });
+  }
+
+  if (currentSession) {
     currentSession.lastActive = new Date().toISOString();
     saveDatabase(db);
   }
@@ -4438,7 +4812,7 @@ app.post('/api/user/:userId/withdraw', (req, res) => {
     success: true,
     message: 'Withdrawal request submitted successfully! UPI transfer will be credited shortly.',
     payout: payoutReq,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -4463,13 +4837,13 @@ app.post('/api/chat', (req, res) => {
     reply = `फेक यूजर्स को रोकने के लिए ESP में सख्त अप्रूवल सिस्टम है। जब आप पेमेंट का 12 अंकों का UTR नंबर डालकर रजिस्टर करते हैं, तो एडमिन आपके पेमेंट प्रूफ का सत्यापन करके आपका अकाउंट अप्रूव करता है। अप्रूव होने के बाद ही आपका ओरिजिनल डिजिटल आईडी कार्ड डाउनलोड करने के लिए अनलॉक होता है।`;
     options = ['आईडी कार्ड कब डाउनलोड होगा?', 'पेमेंट UTR कैसे चेक करें?'];
   } else if (userMsg.includes('payment') || userMsg.includes('upi') || userMsg.includes('qr') || userMsg.includes('पेमेंट')) {
-    reply = `ESP का आधिकारिक UPI ID **${db.settings.adminUpiId}** (Recipient: **${db.settings.adminPayeeName}**) है। आप Google Pay, PhonePe, Paytm या BHIM से QR कोड स्कैन करके पेमेंट कर सकते हैं। पेमेंट के बाद 12 अंकों का UTR नंबर फॉर्म में दर्ज करना आवश्यक है।`;
+    reply = `ESP में रजिस्ट्रेशन व अपग्रेड चेकआउट स्क्रीन पर आधिकारिक पेमेंट QR कोड उपलब्ध रहता है। आप Google Pay, PhonePe, Paytm या BHIM से QR कोड स्कैन करके पेमेंट कर सकते हैं। पेमेंट के बाद 12 अंकों का UTR नंबर फॉर्म में दर्ज करना आवश्यक है।`;
     options = ['निकासी (Withdrawal) का नियम?', 'आईडी कार्ड कब मिलेगा?'];
   } else if (userMsg.includes('withdraw') || userMsg.includes('nikasi') || userMsg.includes('पैसे कैसे निकाले') || userMsg.includes('payout')) {
     reply = `आप अपने डैशबोर्ड के 'Wallet' सेक्शन से न्यूनतम **₹${db.settings.minWithdrawal}** होते ही अपने UPI ID (Google Pay / PhonePe) में सीधे निकासी का अनुरोध कर सकते हैं। ट्रांसफर तुरंत प्रोसेस किया जाता है।`;
     options = ['रेफरल लिंक कहाँ मिलेगा?', 'आईडी कार्ड कैसे डाउनलोड करें?'];
   } else {
-    reply = `नमस्ते! मैं IOIS & ESP का AI असिस्टेंट हूँ। मैं EARNING SYSTEM PLATFORM की योजनाओं, 10 सर्विसेज, ₹10 से जॉइनिंग, UPI पेमेंट (${db.settings.adminUpiId}), डिजिटल आईडी कार्ड और विथड्रॉल के बारे में आपकी पूरी सहायता कर सकता हूँ।`;
+    reply = `नमस्ते! मैं IOIS & ESP का AI असिस्टेंट हूँ। मैं EARNING SYSTEM PLATFORM की योजनाओं, 10 सर्विसेज, ₹10 से जॉइनिंग, QR पेमेंट चेकआउट, डिजिटल आईडी कार्ड और विथड्रॉल के बारे में आपकी पूरी सहायता कर सकता हूँ।`;
     options = ['ESP क्या है?', '₹10 से शुरुआत कैसे करें?', 'NWI ऑटो पूल क्या है?', 'पैसे कैसे निकाले?'];
   }
 
@@ -4482,13 +4856,33 @@ app.post('/api/chat', (req, res) => {
 });
 
 // 10. Admin Endpoints with Approval & Rejection System
-app.get('/api/admin/overview', (req, res) => {
+app.get('/api/admin/overview', async (req, res) => {
   if (!isAdminRequestAuthorized(req)) {
     return res.status(401).json({ success: false, message: 'Invalid Admin Security Key' });
   }
 
+  const passedAdminPassword = extractAdminPassword(req);
+  if (passedAdminPassword && verifyAdmin(passedAdminPassword)) {
+    setActiveAdminDirPassword(passedAdminPassword);
+  }
+
+  try {
+    await ensureServerIntakeRsaKeys(db);
+    const pulled = await pullSealedRegistrationsIntoDb(db);
+    if (pulled.imported > 0) {
+      migratePlaintextPasswords(db);
+      ensureUniqueIdentityIntegrity(db);
+      for (const u of pulled.users) {
+        if (u?.userId) scheduleUserFirestoreSync(db, u.userId);
+      }
+    }
+  } catch {
+    // non-fatal cloud intake pull
+  }
+
   getOrCreateRooms(db);
   saveDatabase(db);
+  void syncAdminDirectorySnapshot(db).catch(() => {});
 
   const totalUsers = db.users.length;
   const activeUsers = db.users.filter(u => u.status === 'active').length;
@@ -4925,7 +5319,7 @@ app.get('/api/admin/user/:userId/full-audit', (req, res) => {
 
   res.json({
     success: true,
-    user,
+    user: sanitizeUserForClient(user),
     initialFormData: user.initialFormData || null,
     editHistory: user.editHistory || [],
     downline,
@@ -5071,7 +5465,7 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
       id: `notif-${Date.now()}-user-rej`,
       userId: user.userId,
       title: '❌ Registration Rejected (अस्वीकृत कारण देखें)',
-      message: `कारण: ${cleanReason} | सहायता के लिए WhatsApp +91 ${db.settings.whatsappNumber} पर संपर्क करें।`,
+      message: `कारण: ${cleanReason} | सहायता के लिए डैशबोर्ड हेल्पडेस्क टिकट या इन-ऐप सपोर्ट से संपर्क करें।`,
       date: new Date().toISOString(),
       read: false,
       type: 'system',
@@ -5084,7 +5478,7 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
   res.json({
     success: true,
     message: `User status changed from ${prevStatus} to ${status}.`,
-    user,
+    user: sanitizeUserForClient(user),
   });
 });
 
@@ -5123,7 +5517,7 @@ app.post('/api/admin/users/:userId/share-swi-app', (req, res) => {
   res.json({
     success: true,
     message: `${user.fullName} (${user.userId}) के डैशबोर्ड में 3.3% ऐप लिंक सफलतापूर्वक शेयर किया गया!`,
-    user,
+    user: sanitizeUserForClient(user),
   });
 });
 
@@ -5316,7 +5710,7 @@ app.post('/api/admin/upgrades/:upgradeId/status', (req, res) => {
   }
 
   saveDatabase(db);
-  res.json({ success: true, message: `Upgrade request ${upg.status}.`, upgrade: upg, user });
+  res.json({ success: true, message: `Upgrade request ${upg.status}.`, upgrade: upg, user: user ? sanitizeUserForClient(user) : undefined });
 });
 
 app.post('/api/admin/payouts/:payoutId/approve', (req, res) => {
@@ -5438,6 +5832,14 @@ app.get('/api/moments', (_req, res) => {
 app.post('/api/moments', (req, res) => {
   try {
     const { userId, userName, userRollNumber, userAvatar, caption, imageUrl, serviceTag, postStyle } = req.body;
+    const caller = findAuthenticatedCaller(req, db);
+    const momentAuthor = db.users.find(u => u.userId === userId || u.id === userId) || caller?.user;
+    if (!caller && !momentAuthor) {
+      return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'मोमेंट पोस्ट करने के लिए कृपया लॉगिन करें।' });
+    }
+    if (momentAuthor && !requireUserSession(req, res, momentAuthor)) {
+      return;
+    }
     if ((!caption || !String(caption).trim()) && !imageUrl) {
       return res.status(400).json({ success: false, message: 'कृपया टेक्स्ट लिखें या फोटो अपलोड करें' });
     }
@@ -5474,7 +5876,6 @@ app.post('/api/moments', (req, res) => {
     if (!db.moments) db.moments = [];
     db.moments.unshift(newMoment);
 
-    const momentAuthor = db.users.find(u => u.userId === userId || u.id === userId);
     if (momentAuthor) {
       incrementUserTaskProgress(momentAuthor, 'moment_posted', 1);
     }
@@ -5490,8 +5891,12 @@ app.post('/api/moments', (req, res) => {
 app.delete('/api/moments/:id', (req, res) => {
   try {
     const { id } = req.params;
+    const caller = findAuthenticatedCaller(req, db);
+    if (!caller) {
+      return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'मोमेंट डिलीट करने के लिए सक्रिय लॉगिन सेशन आवश्यक है।' });
+    }
     const reqUserId = String(
-      req.body?.userId || req.query?.userId || req.headers['x-user-id'] || ''
+      caller.user?.userId || req.body?.userId || req.query?.userId || req.headers['x-user-id'] || ''
     ).trim();
 
     if (!db.moments) db.moments = [];
@@ -5501,13 +5906,15 @@ app.delete('/api/moments/:id', (req, res) => {
     }
 
     const target = db.moments[idx];
-    const reqUser = reqUserId
-      ? db.users.find(
-          u =>
-            u.userId.toLowerCase() === reqUserId.toLowerCase() ||
-            (u.id && u.id.toLowerCase() === reqUserId.toLowerCase())
-        )
-      : undefined;
+    const reqUser =
+      caller.user ||
+      (reqUserId
+        ? db.users.find(
+            u =>
+              u.userId.toLowerCase() === reqUserId.toLowerCase() ||
+              (u.id && u.id.toLowerCase() === reqUserId.toLowerCase())
+          )
+        : undefined);
 
     const isOwner = Boolean(
       reqUserId &&
@@ -5517,10 +5924,7 @@ app.delete('/api/moments/:id', (req, res) => {
             (target.userId?.toLowerCase() === reqUser.userId.toLowerCase() ||
               (reqUser.id && target.userId?.toLowerCase() === reqUser.id.toLowerCase()))))
     );
-    const isAdminAuthorized =
-      isAdminRequestAuthorized(req) ||
-      reqUser?.role === 'admin' ||
-      reqUser?.userId === 'usr-admin';
+    const isAdminAuthorized = caller.isAdmin || reqUser?.role === 'admin' || reqUser?.userId === 'usr-admin';
 
     if (!isOwner && !isAdminAuthorized) {
       return res.status(403).json({
@@ -5540,7 +5944,14 @@ app.delete('/api/moments/:id', (req, res) => {
 app.post('/api/moments/:id/like', (req, res) => {
   const { id } = req.params;
   const { userId } = req.body;
-  if (!userId) {
+  const caller = findAuthenticatedCaller(req, db);
+  const likeUser = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!caller && !likeUser) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'लाइक करने के लिए कृपया लॉगिन करें।' });
+  }
+  if (likeUser && !requireUserSession(req, res, likeUser)) return;
+  const effectiveUserId = likeUser?.userId || userId;
+  if (!effectiveUserId) {
     return res.status(400).json({ success: false, message: 'User ID is required' });
   }
 
@@ -5550,13 +5961,13 @@ app.post('/api/moments/:id/like', (req, res) => {
   }
 
   if (!moment.likes) moment.likes = [];
-  const idx = moment.likes.indexOf(userId);
+  const idx = moment.likes.indexOf(effectiveUserId);
   let isLiked = false;
   if (idx > -1) {
     moment.likes.splice(idx, 1);
     isLiked = false;
   } else {
-    moment.likes.push(userId);
+    moment.likes.push(effectiveUserId);
     isLiked = true;
   }
 
@@ -5567,6 +5978,12 @@ app.post('/api/moments/:id/like', (req, res) => {
 app.post('/api/moments/:id/comment', (req, res) => {
   const { id } = req.params;
   const { userId, userName, userRollNumber, userAvatar, text } = req.body;
+  const caller = findAuthenticatedCaller(req, db);
+  const commentUser = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!caller && !commentUser) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'कमेंट करने के लिए कृपया लॉगिन करें।' });
+  }
+  if (commentUser && !requireUserSession(req, res, commentUser)) return;
   if (!text || !text.trim()) {
     return res.status(400).json({ success: false, message: 'Comment text is required' });
   }
@@ -5619,6 +6036,12 @@ app.get('/api/chat/rooms', (_req, res) => {
 
 app.post('/api/chat/rooms', (req, res) => {
   const { name, hindiName, description, category, createdById, memberIds, isFriendGroup } = req.body;
+  const caller = findAuthenticatedCaller(req, db);
+  const creator = (createdById ? db.users.find(u => u.userId === createdById || u.id === createdById) : undefined) || caller?.user;
+  if (!caller && !creator) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'चैट रूम बनाने के लिए कृपया लॉगिन करें।' });
+  }
+  if (creator && !requireUserSession(req, res, creator)) return;
   if (!name || !name.trim()) {
     return res.status(400).json({ success: false, message: 'Room name is required' });
   }
@@ -5660,6 +6083,12 @@ app.get('/api/chat/messages/:roomId', (req, res) => {
 
 app.post('/api/chat/messages', (req, res) => {
   const { roomId, senderId, senderName, senderRollNumber, senderAvatar, text, imageUrl } = req.body;
+  const caller = findAuthenticatedCaller(req, db);
+  const msgSender = (senderId ? db.users.find(u => u.userId === senderId || u.id === senderId) : undefined) || caller?.user;
+  if (!caller && !msgSender) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'मैसेज भेजने के लिए कृपया लॉगिन करें।' });
+  }
+  if (msgSender && !requireUserSession(req, res, msgSender)) return;
   if (!roomId || (!text && !imageUrl)) {
     return res.status(400).json({ success: false, message: 'Message text or image is required' });
   }
@@ -5698,8 +6127,10 @@ app.post('/api/chat/messages', (req, res) => {
 
 app.get('/api/chat/contacts/:userId', (req, res) => {
   const { userId } = req.params;
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   if (!db.contacts) db.contacts = [];
-  const contacts = db.contacts.filter(c => c.userId.toLowerCase() === userId.toLowerCase());
+  const contacts = db.contacts.filter(c => c.userId.toLowerCase() === user.userId.toLowerCase());
   res.json({ success: true, contacts });
 });
 
@@ -5708,11 +6139,13 @@ app.post('/api/chat/contacts', (req, res) => {
   if (!userId || !contactRollNumber) {
     return res.status(400).json({ success: false, message: 'User ID and contact Roll Number are required' });
   }
+  const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
 
   if (!db.contacts) db.contacts = [];
   const newContact: UserContact = {
     id: `cnt-${Date.now()}`,
-    userId,
+    userId: user.userId,
     contactRollNumber: contactRollNumber.trim().toUpperCase(),
     contactName: contactName || 'Friend',
     contactPhone: contactPhone || '',
@@ -5839,7 +6272,7 @@ app.post('/api/game/play', (req, res) => {
       gameXp: user.gameXp,
       gameLevel: user.gameLevel,
       message: `${bet} कॉइन्स का बेट कन्फर्म हुआ। अब गेम खेलें!`,
-      user,
+      user: sanitizeUserForRequest(user, req),
     });
   }
 
@@ -5941,7 +6374,7 @@ app.post('/api/game/play', (req, res) => {
     diceValues,
     wheelSegment,
     coinResult,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6052,14 +6485,241 @@ app.post('/api/game/recharge', (req, res) => {
     message: `पेमेंट UTR (${utr}) व स्क्रीनशॉट सबमिट हुआ! एडमिन सत्यापन के बाद +${baseCoins + bonus} सिक्के जुड़ेंगे।`,
     order: newRechargeOrder,
     coins: user.coins,
-    user,
+    user: sanitizeUserForRequest(user, req),
+  });
+});
+
+// Automated UPI Gateway Status (Razorpay public Key ID only - secret never exposed)
+app.get('/api/payments/gateway-status', (_req, res) => {
+  const keyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+  res.json({
+    success: true,
+    automatedEnabled: Boolean(keyId && keySecret),
+    keyId: keyId && keySecret ? keyId : '',
+    provider: 'razorpay',
+    fallbackMode: 'manual_utr',
+  });
+});
+
+// Create Automated Razorpay UPI Order (Server-calculated INR from packId)
+app.post('/api/payments/create-order', async (req, res) => {
+  try {
+    const { userId, packId, purpose = 'coin_recharge' } = req.body || {};
+    const caller = findAuthenticatedCaller(req, db);
+    const user =
+      (userId ? db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId) : undefined) ||
+      caller?.user;
+    if (!requireUserSession(req, res, user)) return;
+
+    const keyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+    const keySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+    if (!keyId || !keySecret) {
+      return res.json({
+        success: false,
+        code: 'GATEWAY_NOT_CONFIGURED',
+        message: 'ऑटोमेटेड UPI गेटवे अभी सक्रिय नहीं है — कृपया नीचे दिए गए QR और 12-अंक UTR से रिचार्ज करें।',
+      });
+    }
+
+    const matchedPack = packId ? COIN_RECHARGE_PACKS.find(p => p.id === packId) : COIN_RECHARGE_PACKS[0];
+    if (!matchedPack) {
+      return res.status(400).json({ success: false, message: 'अमान्य कॉइन पैक चुना गया।' });
+    }
+
+    const amountInr = matchedPack.amount;
+    const baseCoins = matchedPack.coins;
+    const bonusCoins = matchedPack.bonus || 0;
+    const localOrderId = `ord_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+
+    const rzResponse = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${authHeader}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: Math.round(amountInr * 100),
+        currency: 'INR',
+        receipt: localOrderId,
+        notes: {
+          userId: user.userId,
+          packId: matchedPack.id,
+          purpose: String(purpose || 'coin_recharge'),
+        },
+      }),
+    });
+
+    const rzData: any = await rzResponse.json().catch(() => ({}));
+    if (!rzResponse.ok || !rzData?.id) {
+      return res.status(502).json({
+        success: false,
+        message: rzData?.error?.description || 'पेमेंट गेटवे ऑर्डर बनाने में समस्या आई। कृपया मैन्युअल UTR उपयोग करें।',
+      });
+    }
+
+    if (!Array.isArray(db.paymentGatewayOrders)) db.paymentGatewayOrders = [];
+    db.paymentGatewayOrders.unshift({
+      id: localOrderId,
+      razorpayOrderId: rzData.id,
+      userId: user.userId,
+      purpose: 'coin_recharge',
+      packId: matchedPack.id,
+      coins: baseCoins,
+      bonusCoins,
+      amountInr,
+      status: 'created',
+      createdAt: new Date().toISOString(),
+    });
+    if (db.paymentGatewayOrders.length > 500) {
+      db.paymentGatewayOrders = db.paymentGatewayOrders.slice(0, 500);
+    }
+    saveDatabase(db);
+
+    return res.json({
+      success: true,
+      keyId,
+      order: rzData,
+      localOrderId,
+      amountInr,
+      coins: baseCoins,
+      bonusCoins,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      message: err?.message || 'पेमेंट गेटवे कनेक्शन त्रुटि।',
+    });
+  }
+});
+
+// Verify Razorpay HMAC-SHA256 Payment Signature & Instantly Credit Coins (Idempotent)
+app.post('/api/payments/verify-order', (req, res) => {
+  const { userId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
+  const caller = findAuthenticatedCaller(req, db);
+  const user =
+    (userId ? db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId) : undefined) ||
+    caller?.user;
+  if (!requireUserSession(req, res, user)) return;
+
+  const keySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+  if (!keySecret) {
+    return res.status(503).json({
+      success: false,
+      code: 'GATEWAY_NOT_CONFIGURED',
+      message: 'पेमेंट गेटवे कॉन्फ़िगर नहीं है।',
+    });
+  }
+
+  const orderId = String(razorpay_order_id || '').trim();
+  const paymentId = String(razorpay_payment_id || '').trim();
+  const signature = String(razorpay_signature || '').trim();
+  if (!orderId || !paymentId || !signature) {
+    return res.status(400).json({
+      success: false,
+      message: 'पेमेंट सत्यापन विवरण अधूरा है।',
+    });
+  }
+
+  const expectedHex = crypto
+    .createHmac('sha256', keySecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expectedHex, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return res.status(403).json({
+      success: false,
+      message: 'अमान्य पेमेंट सिग्नेचर! सत्यापन अस्वीकृत किया गया।',
+    });
+  }
+
+  if (!Array.isArray(db.paymentGatewayOrders)) db.paymentGatewayOrders = [];
+  const gatewayOrder = db.paymentGatewayOrders.find(
+    o => o.razorpayOrderId === orderId && o.userId.toLowerCase() === user.userId.toLowerCase()
+  );
+  if (!gatewayOrder) {
+    return res.status(404).json({
+      success: false,
+      message: 'पेमेंट ऑर्डर रिकॉर्ड नहीं मिला।',
+    });
+  }
+
+  if (gatewayOrder.status === 'paid') {
+    return res.json({
+      success: true,
+      alreadyProcessed: true,
+      coins: user.coins,
+      user: sanitizeUserForRequest(user, req),
+      message: 'यह भुगतान पहले ही सत्यापित कर आपके कॉइन्स जोड़े जा चुके हैं!',
+    });
+  }
+
+  const totalCoinsCredit = gatewayOrder.coins + gatewayOrder.bonusCoins;
+  const beforeCoins = user.coins || 0;
+  user.coins = beforeCoins + totalCoinsCredit;
+
+  gatewayOrder.status = 'paid';
+  gatewayOrder.razorpayPaymentId = paymentId;
+  gatewayOrder.paidAt = new Date().toISOString();
+
+  if (!Array.isArray(db.coinRecharges)) db.coinRecharges = [];
+  const rechargeRecord: CoinRechargeRequest = {
+    id: `cr-gw-${Date.now()}`,
+    userId: user.userId,
+    userName: user.fullName,
+    userPhone: user.phone,
+    packId: gatewayOrder.packId || 'razorpay-pack',
+    coins: gatewayOrder.coins,
+    bonusCoins: gatewayOrder.bonusCoins,
+    amount: gatewayOrder.amountInr,
+    paymentUtr: paymentId,
+    status: 'approved',
+    createdAt: new Date().toISOString(),
+  };
+  db.coinRecharges.unshift(rechargeRecord);
+
+  const createdTx = logCoinTransaction(db, user, {
+    type: 'credit',
+    category: 'coin_recharge',
+    categoryLabel: 'ऑनलाइन UPI कॉइन रिचार्ज (Instant)',
+    amount: totalCoinsCredit,
+    balanceBefore: beforeCoins,
+    balanceAfter: user.coins,
+    description: `Razorpay Verified ₹${gatewayOrder.amountInr} → +${totalCoinsCredit} Coins (${paymentId})`,
+  });
+
+  db.notifications.unshift({
+    id: `notif-gw-${Date.now()}`,
+    userId: user.userId,
+    title: `✅ +${totalCoinsCredit} Coins तुरंत जुड़ गए!`,
+    message: `₹${gatewayOrder.amountInr} का ऑटोमेटेड UPI भुगतान (${paymentId}) सफल रहा। नया कॉइन बैलेंस: ${user.coins}।`,
+    date: new Date().toISOString(),
+    read: false,
+    type: 'payment',
+  });
+
+  saveDatabase(db);
+  scheduleUserFirestoreSync(db, user.userId);
+
+  return res.json({
+    success: true,
+    message: `🎉 ₹${gatewayOrder.amountInr} भुगतान सत्यापित! +${totalCoinsCredit} कॉइन्स तुरंत आपके वॉलेट में जुड़ गए।`,
+    order: rechargeRecord,
+    transaction: createdTx,
+    coins: user.coins,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 // User's own coin recharge history
 app.get('/api/game/user-recharges/:userId', (req, res) => {
   const { userId } = req.params;
-  const recharges = (db.coinRecharges || []).filter(r => r.userId.toLowerCase() === userId.toLowerCase());
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
+  const recharges = (db.coinRecharges || []).filter(r => r.userId.toLowerCase() === user.userId.toLowerCase());
   res.json({ success: true, recharges });
 });
 
@@ -6133,7 +6793,7 @@ app.post('/api/admin/coin-recharges/:id/approve', (req, res) => {
     success: true,
     message: `सफलतापूर्वक ${user.fullName} (${user.userId}) के खाते में +${totalCoinsToAdd} सिक्के जोड़े गए!`,
     order,
-    user,
+    user: sanitizeUserForClient(user),
   });
 });
 
@@ -6245,7 +6905,7 @@ app.post('/api/game/claim-win', (req, res) => {
     coins: user.coins,
     gameXp: user.gameXp,
     gameLevel: user.gameLevel,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6337,7 +6997,7 @@ app.post('/api/game/daily-lucky-spin', (req, res) => {
     gameLevel: user.gameLevel,
     lastDailySpin: user.lastDailySpin,
     transaction: latestTransaction,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6440,12 +7100,11 @@ app.get('/api/time/live', (_req, res) => {
 app.get('/api/game/daily-hub/:userId', (req, res) => {
   const uid = decodeURIComponent(req.params.userId || '').trim();
   const user = db.users.find(u => u.userId.toLowerCase() === uid.toLowerCase() || u.id === uid);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.query?.token || '').trim();
   ensureDailyTaskState(user);
   const hub = buildDailyHubPayload(user);
-  res.json({ success: true, hub, timeMeta: hub.timeMeta, user });
+  res.json({ success: true, hub, timeMeta: hub.timeMeta, user: sanitizeUserForClient(user, sessionToken) });
 });
 
 // 3B. Claim Daily 7-Day Check-In Streak (+5c -> +50c Mega Chest, supports Streak Shield)
@@ -6525,7 +7184,7 @@ app.post('/api/game/daily-checkin', (req, res) => {
     newStreak,
     shieldConsumed,
     hub,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6595,7 +7254,7 @@ app.post('/api/game/daily-quiz', (req, res) => {
       ? `🧠 शानदार! सही जवाब — +${coinsEarned} कॉइन्स और +${xpEarned} EXP प्राप्त हुए!`
       : `💡 ${quiz.explanation} (प्रयास बोनस: +${coinsEarned} कॉइन्स व +${xpEarned} EXP)`,
     hub,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6705,7 +7364,7 @@ app.post('/api/game/skill-play', (req, res) => {
       ? `${isWin ? '🎉 शानदार जीत!' : '👏 बढ़िया प्रयास!'} +${coinsEarned} कॉइन्स और +${xpEarned} EXP मिले! (आज ${user.dailyFreeGamesPlayed}/${FREE_SKILL_PLAY_DAILY_LIMIT} फ्री रिवॉर्ड राउंड)`
       : `प्रैक्टिस राउंड पूरा! आज के ${FREE_SKILL_PLAY_DAILY_LIMIT} फ्री कॉइन राउंड पूरे हो चुके हैं — प्रो कॉइन टेबल खेलें या कल फिर आएं! (+${xpEarned} EXP)`,
     hub,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6763,7 +7422,7 @@ app.post('/api/game/buy-booster', (req, res) => {
     message: `⚡ ${booster.hindiName} सफलतापूर्वक अनलॉक हो गया!`,
     booster,
     hub,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -6903,9 +7562,31 @@ app.post('/api/game/send-gift', (req, res) => {
 
   const nowIso = new Date().toISOString();
 
+  // Recipient Coins Return (50% coin share credited to gift receiver when receiver !== sender; deflationary <= 65% combined with max 15% sender combo cashback)
+  const recipientCoinsReturn =
+    recipient && recipient.userId !== sender.userId
+      ? cost >= 2
+        ? Math.max(1, Math.floor(cost * 0.5))
+        : 0
+      : 0;
+
+  let recipientReturnTx: CoinTransactionRecord | undefined;
   if (recipient) {
     if (recipient.userId !== sender.userId) {
       recipient.charms = (recipient.charms || 0) + charmsVal;
+      if (recipientCoinsReturn > 0) {
+        const recBalBefore = recipient.coins || 0;
+        recipient.coins = recBalBefore + recipientCoinsReturn;
+        recipientReturnTx = logCoinTransaction(db, recipient, {
+          type: 'credit',
+          category: 'gift_received',
+          categoryLabel: 'गिफ्ट कॉइन रिटर्न',
+          amount: recipientCoinsReturn,
+          balanceBefore: recBalBefore,
+          balanceAfter: recipient.coins,
+          description: `🎁 ${sender.fullName} से ${qty}x ${canonicalName} प्राप्त करने पर +${recipientCoinsReturn} Coins Return (+${charmsVal} Charms)`,
+        });
+      }
     }
     if (!recipient.receivedGifts || typeof recipient.receivedGifts !== 'object') {
       recipient.receivedGifts = {};
@@ -6918,6 +7599,7 @@ app.post('/api/game/send-gift', (req, res) => {
       count: (prevGift?.count || 0) + qty,
       coinCost: unitCoinCost,
       charmValue: catalogItem ? catalogItem.charmValue : Math.round(charmsVal / qty),
+      coinsReturned: (prevGift?.coinsReturned || 0) + recipientCoinsReturn,
       lastReceivedAt: nowIso,
       lastSenderName: sender.fullName,
     };
@@ -6959,6 +7641,7 @@ app.post('/api/game/send-gift', (req, res) => {
     charmValue: charmsVal,
     unitCoinCost,
     cashbackCoins,
+    recipientCoinsReturn,
     coinsSpent: cost,
     charmsEarned: charmsVal,
     ledgerVerified: true,
@@ -6995,7 +7678,7 @@ app.post('/api/game/send-gift', (req, res) => {
         senderRoll: sender.userId,
         senderAvatar: sender.avatar,
         isGift: true,
-        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || 'Stage'} को ${qty}x ${canonicalName} भेजा! (+${effectiveCharms} Charms ✨)${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
+        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || 'Stage'} को ${qty}x ${canonicalName} भेजा! (+${effectiveCharms} Charms ✨${recipientCoinsReturn > 0 ? ` · +${recipientCoinsReturn} 🪙 Return` : ''})${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
       updatedRoomSummary = buildRoomDetailPayload(room, sender.userId);
@@ -7015,7 +7698,7 @@ app.post('/api/game/send-gift', (req, res) => {
         senderName: sender.fullName,
         senderAvatar: sender.avatar,
         senderRole: (fam.members.find(m => m.userId === sender.userId)?.role) || 'Member',
-        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || fam.name} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Family Charms)${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
+        text: `${canonicalIcon} ${sender.fullName} ने ${recipient?.fullName || targetName || fam.name} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Family Charms${recipientCoinsReturn > 0 ? ` · +${recipientCoinsReturn} 🪙 Return` : ''})${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
         isGift: true,
         giftId: gKey,
         giftName: canonicalName,
@@ -7059,7 +7742,7 @@ app.post('/api/game/send-gift', (req, res) => {
     senderName: sender.fullName,
     senderRollNumber: sender.userId,
     senderAvatar: sender.avatar,
-    text: `🎁 [गिफ्ट भेजा] ${sender.fullName} ने ${recipient?.fullName || targetName || 'रूम स्टेज'} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Charms ✨)${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
+    text: `🎁 [गिफ्ट भेजा] ${sender.fullName} ने ${recipient?.fullName || targetName || 'रूम स्टेज'} को ${qty}x ${canonicalName} भेंट किया! (+${charmsVal} Charms ✨${recipientCoinsReturn > 0 ? ` · +${recipientCoinsReturn} 🪙 Return` : ''})${cashbackCoins > 0 ? ` · 🪙 +${cashbackCoins} Combo Return!` : ''}`,
     createdAt: nowIso,
   });
 
@@ -7068,7 +7751,19 @@ app.post('/api/game/send-gift', (req, res) => {
   if (recipient && recipient.userId !== sender.userId) {
     scheduleUserFirestoreSync(db, recipient.userId);
   }
-  const { password: _pwd, ...safeSender } = sender;
+  if (recipient || (giftRecord.recipientId && giftRecord.recipientId !== 'STAGE')) {
+    void syncRecipientGiftInboxRest(recipient || giftRecord.recipientId, db).catch(() => {});
+  }
+  const recipientSummary = recipient
+    ? {
+        userId: recipient.userId,
+        fullName: recipient.fullName,
+        charms: recipient.charms || 0,
+        coins: recipient.coins || 0,
+        coinsReturnedNow: recipientCoinsReturn,
+        receivedGifts: recipient.receivedGifts || {},
+      }
+    : undefined;
   res.json({
     success: true,
     message: cashbackMessage
@@ -7076,6 +7771,9 @@ app.post('/api/game/send-gift', (req, res) => {
       : `${qty}x ${canonicalName} सफलतापूर्वक भेजा गया! ✨`,
     cashbackCoins,
     cashbackMessage,
+    recipientCoinsReturn,
+    recipientReturnTx,
+    recipientSummary,
     coins: sender.coins,
     charms: sender.charms,
     gameXp: sender.gameXp,
@@ -7084,7 +7782,7 @@ app.post('/api/game/send-gift', (req, res) => {
     debitTx,
     cashbackTx,
     roomPayload: updatedRoomSummary,
-    user: safeSender,
+    user: sanitizeUserForRequest(sender, req),
   });
 });
 
@@ -7136,7 +7834,12 @@ app.get('/api/media/playlist', (_req, res) => {
 
 app.post('/api/media/playlist', (req, res) => {
   const { userId, title, artist, hindiCategory, duration, genre, bpm, sourceType, audioUrl } = req.body || {};
-  const user = userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined;
+  const caller = findAuthenticatedCaller(req, db);
+  const user = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!caller && !user) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'गाना जोड़ने के लिए कृपया लॉगिन करें।' });
+  }
+  if (user && !requireUserSession(req, res, user)) return;
   const cleanTitle = String(title || '').trim();
   const cleanUrl = String(audioUrl || '').trim();
   if (!cleanTitle || !cleanUrl) {
@@ -7184,12 +7887,15 @@ app.post('/api/media/playlist', (req, res) => {
 
 app.delete('/api/media/playlist/:trackId', (req, res) => {
   const { trackId } = req.params;
-  const userId = String(req.query.userId || req.body?.userId || '').trim();
+  const caller = findAuthenticatedCaller(req, db);
+  if (!caller) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'ट्रैक हटाने के लिए सक्रिय लॉगिन सेशन आवश्यक है।' });
+  }
   if (!Array.isArray(db.customPlaylistTracks)) db.customPlaylistTracks = [];
   const idx = db.customPlaylistTracks.findIndex(t => t.id === trackId);
   if (idx < 0) return res.status(404).json({ success: false, message: 'Track not found' });
   const track = db.customPlaylistTracks[idx];
-  const isOwner = userId && (track.uploadedByUserId === userId || userId === 'EMO-MOM-MMO');
+  const isOwner = caller.isAdmin || (caller.user && (!track.uploadedByUserId || track.uploadedByUserId === caller.user.userId));
   if (track.uploadedByUserId && !isOwner) {
     return res.status(403).json({ success: false, message: 'आप केवल अपने द्वारा जोड़े गए गाने हटा सकते हैं।' });
   }
@@ -7205,9 +7911,8 @@ app.delete('/api/media/playlist/:trackId', (req, res) => {
 app.get('/api/tasks/:userId', (req, res) => {
   const { userId } = req.params;
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.query?.token || '').trim();
 
   const tasks = getTasksStatusForUser(user);
   const claimedCount = (user.claimedTaskIds || []).length;
@@ -7233,7 +7938,7 @@ app.get('/api/tasks/:userId', (req, res) => {
     claimedChestMilestones: user.claimedChestMilestones || [],
     tasksCompletedCount: user.tasksCompletedCount || 0,
     timeMeta: getLiveIstTimeMeta(),
-    user,
+    user: sanitizeUserForClient(user, sessionToken),
   });
 });
 
@@ -7245,15 +7950,14 @@ app.post('/api/tasks/track', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
 
   incrementUserTaskProgress(user, eventType, Number(increment) || 1);
   const tasks = getTasksStatusForUser(user);
   saveDatabase(db);
 
-  res.json({ success: true, tasks, user });
+  res.json({ success: true, tasks, user: sanitizeUserForClient(user, sessionToken) });
 });
 
 app.post('/api/tasks/claim', (req, res) => {
@@ -7263,9 +7967,8 @@ app.post('/api/tasks/claim', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
 
   ensureDailyTaskState(user);
   const taskDef = REAL_TASKS_CATALOG.find(t => t.id === taskId);
@@ -7338,16 +8041,14 @@ app.post('/api/tasks/claim', (req, res) => {
     gameLevel: user.gameLevel,
     tasks,
     chests,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 app.post('/api/tasks/claim-activeness-chest', (req, res) => {
   const { userId, threshold } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   ensureDailyTaskState(user);
   const numThreshold = Number(threshold);
@@ -7391,16 +8092,14 @@ app.post('/api/tasks/claim-activeness-chest', (req, res) => {
     coinsEarned: chest.coinReward,
     xpEarned: chest.xpReward,
     activenessChests: getActivenessChestsForUser(user),
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 app.post('/api/tasks/claim-growth', (req, res) => {
   const { userId, taskId } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   ensureDailyTaskState(user);
   const growthTasks = getGrowthTasksForUser(user);
@@ -7441,16 +8140,14 @@ app.post('/api/tasks/claim-growth', (req, res) => {
     coinsEarned: task.coinReward,
     xpEarned: task.xpReward,
     growthTasks: getGrowthTasksForUser(user),
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 app.post('/api/tasks/claim-family', (req, res) => {
   const { userId, taskId } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   ensureDailyTaskState(user);
   const familyTasks = getFamilyTasksForUser(user);
@@ -7495,16 +8192,14 @@ app.post('/api/tasks/claim-family', (req, res) => {
     todayActiveness: user.todayActiveness,
     activenessChests: getActivenessChestsForUser(user),
     familyTasks: getFamilyTasksForUser(user),
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 app.post('/api/tasks/claim-chest', (req, res) => {
   const { userId, chestId } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   ensureDailyTaskState(user);
   const chest = CHEST_MILESTONES.find(c => c.id === chestId);
@@ -7548,7 +8243,7 @@ app.post('/api/tasks/claim-chest', (req, res) => {
     coinsEarned: chest.coinReward,
     xpEarned: chest.xpReward,
     newBalance: newCoins,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -7556,9 +8251,7 @@ app.post('/api/tasks/claim-chest', (req, res) => {
 app.post('/api/store/buy-frame', (req, res) => {
   const { userId, frameId } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   const frame = getFrameByVariant(frameId);
   if (!Array.isArray(user.unlockedFrames)) user.unlockedFrames = ['standard'];
@@ -7570,7 +8263,7 @@ app.post('/api/store/buy-frame', (req, res) => {
     return res.json({
       success: true,
       message: `${frame.hindiName} फ्रेम सफलतापूर्वक सक्रिय हो गया!`,
-      user,
+      user: sanitizeUserForRequest(user, req),
     });
   }
 
@@ -7616,7 +8309,7 @@ app.post('/api/store/buy-frame', (req, res) => {
     success: true,
     message: `🎉 ${frame.hindiName} (${frame.quality}) फ्रेम सफलतापूर्वक खरीदा और सेट हो गया!`,
     newBalance: newCoins,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -7624,9 +8317,7 @@ app.post('/api/store/buy-frame', (req, res) => {
 app.post('/api/store/equip-frame', (req, res) => {
   const { userId, frameId } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   const frame = getFrameByVariant(frameId);
   const owned = Array.isArray(user.unlockedFrames) ? user.unlockedFrames : ['standard'];
@@ -7645,7 +8336,7 @@ app.post('/api/store/equip-frame', (req, res) => {
   res.json({
     success: true,
     message: `🖼️ ${frame.hindiName} फ्रेम आपकी प्रोफाइल पर लागू हो गया!`,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -7653,9 +8344,7 @@ app.post('/api/store/equip-frame', (req, res) => {
 app.post('/api/store/buy-vip', (req, res) => {
   const { userId, vipTier } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   const targetVip = VIP_TIERS.find(v => v.id === vipTier);
   if (!targetVip) {
@@ -7717,7 +8406,7 @@ app.post('/api/store/buy-vip', (req, res) => {
     success: true,
     message: `👑 बधाई हो! ${targetVip.hindiName} सफलतापूर्वक सक्रिय हो गया!`,
     newBalance: newCoins,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -7725,9 +8414,7 @@ app.post('/api/store/buy-vip', (req, res) => {
 app.post('/api/store/buy-room', (req, res) => {
   const { userId, roomId } = req.body;
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   const theme = ADVANCE_ROOM_THEMES.find(t => t.id === roomId);
   if (!theme) {
@@ -7739,7 +8426,7 @@ app.post('/api/store/buy-room', (req, res) => {
     if (!user.unlockedRooms.includes(theme.id)) user.unlockedRooms.push(theme.id);
     user.roomTheme = theme.id;
     saveDatabase(db);
-    return res.json({ success: true, message: `${theme.name} थीम सक्रिय हो गई!`, user });
+    return res.json({ success: true, message: `${theme.name} थीम सक्रिय हो गई!`, user: sanitizeUserForRequest(user, req) });
   }
 
   const balanceBefore = user.coins || 0;
@@ -7774,7 +8461,7 @@ app.post('/api/store/buy-room', (req, res) => {
     success: true,
     message: `🏛️ "${theme.name}" रूम थीम अनलॉक होकर सक्रिय हो गई!`,
     newBalance: newCoins,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -8224,6 +8911,7 @@ app.post('/api/game/voice-rooms/create', (req, res) => {
   if (!user) {
     return res.status(401).json({ success: false, message: 'वॉइस रूम बनाने के लिए कृपया पहले लॉगिन करें।' });
   }
+  if (!requireUserSession(req, res, user)) return;
 
   const chosenTier = getVoiceRoomTierSpec(roomTier || 'normal');
   if (!Array.isArray(user.unlockedRoomTiers)) user.unlockedRoomTiers = ['normal'];
@@ -8336,7 +9024,7 @@ app.post('/api/game/voice-rooms/create', (req, res) => {
     message: `🎉 आपका ${chosenTier.name} "${cleanTitle}" (ID: ${roomAddress}) तैयार हो गया!`,
     room: buildRoomSummary(newRoom, user.userId),
     roomId: newRoom.id,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -8384,6 +9072,7 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
   if (!user) {
     return res.status(404).json({ success: false, message: 'कृपया पहले लॉगिन करें।' });
   }
+  if (!requireUserSession(req, res, user)) return;
   if (room.isPrivate && room.passcode && room.hostUserId !== user.userId && String(passcode || '') !== String(room.passcode)) {
     return res.status(403).json({
       success: false,
@@ -8400,7 +9089,7 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
     scheduleUserFirestoreSync(db, user.userId);
     return res.json({
       ...buildRoomDetailPayload(room, user.userId),
-      user,
+      user: sanitizeUserForRequest(user, req),
       joinedRoomRecord,
       isOwner: true,
       message: `👑 आप अपने रूम "${room.title}" के Owner हैं — लाइव स्टेज सक्रिय है!`,
@@ -8427,7 +9116,7 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
   scheduleUserFirestoreSync(db, user.userId);
   res.json({
     ...buildRoomDetailPayload(room, user.userId),
-    user,
+    user: sanitizeUserForRequest(user, req),
     joinedRoomRecord,
     message: `✅ आप "${room.title}" (${room.roomAddress}) में जुड़ गए!`,
   });
@@ -8437,6 +9126,8 @@ app.post('/api/game/voice-rooms/:roomId/join', (req, res) => {
 app.post('/api/game/voice-rooms/:roomId/leave', (req, res) => {
   const { roomId } = req.params;
   const { userId } = req.body || {};
+  const leaveUser = userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, leaveUser)) return;
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId);
   if (!room) return res.json({ success: true });
@@ -8466,6 +9157,7 @@ app.post('/api/game/voice-rooms/:roomId/follow', (req, res) => {
   if (!room || !user) {
     return res.status(404).json({ success: false, message: 'Room or user not found' });
   }
+  if (!requireUserSession(req, res, user)) return;
   if (room.hostUserId === user.userId) {
     return res.status(400).json({
       success: false,
@@ -8502,7 +9194,7 @@ app.post('/api/game/voice-rooms/:roomId/follow', (req, res) => {
     isFollowed: !currentlyFollowing,
     followersCount: room.followers.length,
     room: buildRoomSummary(room, user.userId),
-    user,
+    user: sanitizeUserForRequest(user, req),
     message: !currentlyFollowing ? `⭐ आपने "${room.title}" को फॉलो किया!` : `रूम अनफॉलो किया गया।`,
   });
 });
@@ -8530,7 +9222,8 @@ app.post('/api/game/voice-rooms/:roomId/update-design', (req, res) => {
     return res.status(404).json({ success: false, message: 'Voice room not found' });
   }
   const requester = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!requester || (room.hostUserId !== requester.userId && requester.role !== 'admin')) {
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, requester)) return;
+  if (!isAdminRequestAuthorized(req) && (!requester || (room.hostUserId !== requester.userId && requester.role !== 'admin'))) {
     return res.status(403).json({ success: false, message: 'केवल रूम के मालिक (Owner) ही रूम डिजाइन बदल सकते हैं।' });
   }
 
@@ -8590,7 +9283,7 @@ app.post('/api/game/voice-rooms/:roomId/update-design', (req, res) => {
 
   saveDatabase(db);
   res.json({
-    ...buildRoomDetailPayload(room, requester.userId),
+    ...buildRoomDetailPayload(room, requester?.userId || room.hostUserId),
     message: '🎨 आपका पर्सनल वॉइस रूम डिज़ाइन व वॉलपेपर सेव हो गया!',
   });
 });
@@ -8605,6 +9298,7 @@ app.post('/api/game/voice-rooms/:roomId/invite', (req, res) => {
   if (!room || !sender) {
     return res.status(404).json({ success: false, message: 'Room or sender not found' });
   }
+  if (!requireUserSession(req, res, sender)) return;
 
   const targets = Array.isArray(targetUserIds) ? targetUserIds : [];
   let sentCount = 0;
@@ -8665,6 +9359,7 @@ app.post(['/api/game/voice-rooms/:roomId/take-seat', '/api/game/voice-room/take-
   if (!user) {
     return res.status(404).json({ success: false, message: 'माइक सीट लेने के लिए पहले लॉगिन करें।' });
   }
+  if (!requireUserSession(req, res, user)) return;
 
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase()) || rooms[0];
@@ -8731,7 +9426,7 @@ app.post(['/api/game/voice-rooms/:roomId/take-seat', '/api/game/voice-room/take-
     success: true,
     seats: room.seats.map((s: any, sIdx: number) => ({ ...s, isLocked: lockedSet.has(sIdx) })),
     chatMessages: room.chatMessages,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -8739,6 +9434,11 @@ app.post(['/api/game/voice-rooms/:roomId/take-seat', '/api/game/voice-room/take-
 app.post(['/api/game/voice-rooms/:roomId/leave-seat', '/api/game/voice-room/leave-seat'], (req, res) => {
   const roomId = req.params.roomId || req.body.roomId || 'room-founder';
   const { userId } = req.body;
+  const user = db.users.find(u =>
+    (u.userId && userId && u.userId.toLowerCase() === String(userId).toLowerCase()) ||
+    (u.id && userId && u.id.toLowerCase() === String(userId).toLowerCase())
+  );
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, user)) return;
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase()) || rooms[0];
 
@@ -8780,6 +9480,7 @@ app.post(['/api/game/voice-rooms/:roomId/chat', '/api/game/voice-room/chat'], (r
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found' });
   }
+  if (!requireUserSession(req, res, user)) return;
 
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase()) || rooms[0];
@@ -8820,6 +9521,7 @@ app.post(['/api/game/voice-rooms/:roomId/voice-audio', '/api/game/voice-room/voi
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found' });
   }
+  if (!requireUserSession(req, res, user)) return;
 
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase()) || rooms[0];
@@ -8870,8 +9572,12 @@ app.post('/api/game/voice-rooms/:roomId/host-action', (req, res) => {
     return res.status(404).json({ success: false, message: 'Room not found' });
   }
 
-  const isOwnerOrPlatformAdmin = room.hostUserId === hostUserId || hostUserId === 'EMO-MOM-MMO';
-  const isRoomAdmin = Array.isArray(room.adminUserIds) && room.adminUserIds.includes(hostUserId);
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (hostUserId ? db.users.find(u => u.userId === hostUserId || u.id === hostUserId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
+
+  const isOwnerOrPlatformAdmin = isAdminRequestAuthorized(req) || Boolean(actor && room.hostUserId === actor.userId);
+  const isRoomAdmin = Boolean(actor && Array.isArray(room.adminUserIds) && room.adminUserIds.includes(actor.userId));
   if (!isOwnerOrPlatformAdmin && !isRoomAdmin) {
     return res.status(403).json({ success: false, message: 'केवल रूम Owner या Room Admin ही यह स्टेज कंट्रोल कर सकते हैं।' });
   }
@@ -8934,7 +9640,11 @@ app.post('/api/game/voice-rooms/:roomId/admins', (req, res) => {
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase());
   if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
 
-  if (room.hostUserId !== ownerUserId && ownerUserId !== 'EMO-MOM-MMO') {
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (ownerUserId ? db.users.find(u => u.userId === ownerUserId || u.id === ownerUserId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
+
+  if (!isAdminRequestAuthorized(req) && room.hostUserId !== actor?.userId) {
     return res.status(403).json({ success: false, message: 'केवल रूम Owner ही Room Admin नियुक्त या हटा सकते हैं।' });
   }
   const targetUser = db.users.find(u => u.userId.toLowerCase() === String(targetUserId || '').trim().toLowerCase());
@@ -9007,10 +9717,14 @@ app.post('/api/game/voice-rooms/:roomId/invite-to-seat', (req, res) => {
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase());
   if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
 
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (actorUserId ? db.users.find(u => u.userId === actorUserId || u.id === actorUserId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
+
   const isAllowed =
-    room.hostUserId === actorUserId ||
-    actorUserId === 'EMO-MOM-MMO' ||
-    (Array.isArray(room.adminUserIds) && room.adminUserIds.includes(actorUserId));
+    isAdminRequestAuthorized(req) ||
+    (actor && room.hostUserId === actor.userId) ||
+    (actor && Array.isArray(room.adminUserIds) && room.adminUserIds.includes(actor.userId));
   if (!isAllowed) {
     return res.status(403).json({ success: false, message: 'केवल Room Owner या Room Admin ही किसी प्लेयर को सीट पर बुला सकते हैं।' });
   }
@@ -9070,18 +9784,20 @@ app.post('/api/game/voice-rooms/:roomId/set-game', (req, res) => {
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase());
   if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
 
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
+
   const isAllowed =
-    room.hostUserId === userId ||
-    userId === 'EMO-MOM-MMO' ||
-    (Array.isArray(room.adminUserIds) && room.adminUserIds.includes(userId));
+    isAdminRequestAuthorized(req) ||
+    (actor && room.hostUserId === actor.userId) ||
+    (actor && Array.isArray(room.adminUserIds) && room.adminUserIds.includes(actor.userId));
   if (!isAllowed) {
     return res.status(403).json({
       success: false,
       message: '🔒 केवल Room Owner या Room Admin ही वॉइस रूम में Stage Game शुरू/चेंज कर सकते हैं!',
     });
   }
-
-  const actor = db.users.find(u => u.userId === userId);
   const cleanGameKey = String(gameKey || '').trim();
   const cleanGameTitle = String(gameTitle || '').trim();
   room.activeStageGame = cleanGameKey
@@ -9214,14 +9930,13 @@ app.post(['/api/game/voice-rooms/:roomId/bot-interact', '/api/game/voice-room/bo
   });
 });
 
-// 10. Real Community Players List, Leaderboard & Clans
+// 10. Real Community Players List, Leaderboard & Clans (zero PII)
 app.get('/api/community/real-players', (_req, res) => {
   const realPlayers = db.users.map(u => ({
     userId: u.userId,
     gamingId: u.gamingId || `GAME-${u.userId}`,
     username: u.username || '',
     fullName: u.fullName,
-    phone: maskString(u.phone, 'phone'),
     chosenServiceName: u.chosenServiceName || u.chosenServiceCode,
     chosenServiceCode: u.chosenServiceCode,
     joiningDate: u.joiningDate,
@@ -9662,7 +10377,7 @@ app.post('/api/friends/toggle', (req, res) => {
     message: !alreadyFriend
       ? `✅ ${target.fullName} (${target.username ? `@${target.username}` : target.userId}) को फ्रेंड लिस्ट में जोड़ा गया!`
       : `${target.fullName} को फ्रेंड लिस्ट से हटाया गया।`,
-    user,
+    user: sanitizeUserForRequest(user, req),
     targetFriendsCount: target.friendsCount,
   });
 });
@@ -9739,9 +10454,7 @@ app.get('/api/friends/hub/:userId', (req, res) => {
   const viewer = db.users.find(
     u => u.userId.toLowerCase() === String(req.params.userId).toLowerCase() || u.id === req.params.userId
   );
-  if (!viewer) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, viewer)) return;
   if (!Array.isArray(db.friendRequests)) db.friendRequests = [];
   if (!Array.isArray(db.chatRooms)) db.chatRooms = DEFAULT_CHAT_ROOMS;
 
@@ -9958,7 +10671,7 @@ app.post('/api/friends/respond', (req, res) => {
       action === 'accept'
         ? `🎉 ${fromUser?.fullName || 'Friend'} अब आपकी फ्रेंड लिस्ट में जुड़ गए!`
         : 'Friend request अस्वीकार कर दी गई।',
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -10036,9 +10749,21 @@ app.post('/api/friends/groups/create', (req, res) => {
 app.post('/api/friends/groups/:roomId/invite', (req, res) => {
   const { roomId } = req.params;
   const { memberIds } = req.body || {};
+  const caller = findAuthenticatedCaller(req, db);
+  if (!caller) {
+    return res.status(401).json({ success: false, code: 'SESSION_REQUIRED', message: 'ग्रुप में मेंबर जोड़ने के लिए कृपया लॉगिन करें।' });
+  }
   if (!Array.isArray(db.chatRooms)) db.chatRooms = [];
   const room = db.chatRooms.find(r => r.id === roomId);
   if (!room) return res.status(404).json({ success: false, message: 'Group not found' });
+  if (
+    !caller.isAdmin &&
+    caller.user &&
+    room.createdById !== caller.user.userId &&
+    (!Array.isArray(room.memberIds) || !room.memberIds.includes(caller.user.userId))
+  ) {
+    return res.status(403).json({ success: false, message: 'केवल ग्रुप के सदस्य ही नए दोस्तों को आमंत्रित कर सकते हैं।' });
+  }
 
   const merged = Array.from(
     new Set([
@@ -10097,11 +10822,8 @@ app.get('/api/community/player-profile/:userId', (req, res) => {
     gamingId: u.gamingId || `GAME-${u.userId}`,
     username: u.username || '',
     fullName: u.fullName,
-    phone: maskString(u.phone, 'phone'),
-    email: maskString(u.email, 'email'),
     chosenServiceName: u.chosenServiceName || u.chosenServiceCode,
     chosenServiceCode: u.chosenServiceCode,
-    joiningFee: u.joiningFee,
     joiningDate: u.joiningDate,
     status: u.status,
     coins: u.coins || 0,
@@ -10112,8 +10834,6 @@ app.get('/api/community/player-profile/:userId', (req, res) => {
     vipTitle: u.vipTitle || '',
     frameType: u.frameType || 'standard',
     unlockedFrames: u.unlockedFrames || ['standard'],
-    totalEarnings: u.totalEarnings || 0,
-    balance: u.balance || 0,
     roomAddress: ensureUserRoomAddress(db, u),
     isVipRoom: Boolean(u.isVipRoom || isVipFancyRoomNumber(u.roomAddress)),
     vipRoomLabel: u.vipRoomLabel || '',
@@ -10129,7 +10849,6 @@ app.get('/api/community/player-profile/:userId', (req, res) => {
     gender: u.gender || 'male',
     location: u.location || 'India',
     accountType: u.accountType || 'business',
-    payoutUpiId: u.payoutUpiId || u.paymentAddress || '',
     friendsCount: (u.friendsList || []).length,
     friendsList: u.friendsList || [],
     isFriend,
@@ -10276,7 +10995,7 @@ app.post('/api/admin/vip-rooms/assign', (req, res) => {
   return res.json({
     success: true,
     message: `✅ ${user.fullName} के लॉक Room ID "#${cleanNumber}" पर VIP Badge अपडेट हो गया!`,
-    user,
+    user: sanitizeUserForRequest(user, req),
     room: buildRoomSummary(personalRoom, user.userId),
   });
 });
@@ -10301,6 +11020,7 @@ app.post('/api/complaints', (req, res) => {
   }
 
   const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const complaintId = `CMP-${Date.now().toString().slice(-6)}`;
 
   const categoryLabels: Record<string, string> = {
@@ -10314,10 +11034,10 @@ app.post('/api/complaints', (req, res) => {
 
   const newComplaint: UserComplaint = {
     id: complaintId,
-    userId: user ? user.userId : userId,
-    userName: user ? user.fullName : (req.body.userName || 'Member'),
-    userPhone: user ? user.phone : (req.body.userPhone || ''),
-    userRoll: user ? user.userId : userId,
+    userId: user.userId,
+    userName: user.fullName,
+    userPhone: user.phone,
+    userRoll: user.userId,
     category: category || 'other',
     categoryLabel: categoryLabels[category] || 'अन्य सहायता',
     subject: String(subject).slice(0, 150),
@@ -10348,9 +11068,11 @@ app.post('/api/complaints', (req, res) => {
 
 app.get('/api/complaints/user/:userId', (req, res) => {
   const { userId } = req.params;
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const list = (db.complaints || []).filter(c =>
-    c.userId.toLowerCase() === userId.toLowerCase() ||
-    (c.userRoll && c.userRoll.toLowerCase() === userId.toLowerCase())
+    c.userId.toLowerCase() === user.userId.toLowerCase() ||
+    (c.userRoll && c.userRoll.toLowerCase() === user.userId.toLowerCase())
   );
   res.json({ success: true, complaints: list });
 });
@@ -10460,30 +11182,40 @@ app.post('/api/game/record-play', (req, res) => {
   if (db.gamePlayHistory.length > 5000) db.gamePlayHistory = db.gamePlayHistory.slice(0, 5000);
 
   saveDatabase(db);
-  res.json({ success: true, user, record: playRecord });
+  res.json({ success: true, user: sanitizeUserForRequest(user, req), record: playRecord });
 });
 
 app.get('/api/game/history/:userId', (req, res) => {
   const { userId } = req.params;
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id.toLowerCase() === userId.toLowerCase());
+  if (!requireUserSession(req, res, user)) return;
   const list = (db.gamePlayHistory || [])
-    .filter(g => g.userId.toLowerCase() === (user?.userId || userId).toLowerCase())
+    .filter(g => g.userId.toLowerCase() === user.userId.toLowerCase())
     .slice(0, 150);
-  const gamingSummary = user ? buildUserGamingSummary(user, list) : null;
+  const gamingSummary = buildUserGamingSummary(user, list);
   res.json({ success: true, history: list, gamingSummary });
 });
 
 app.get('/api/game/coin-history/:userId', (req, res) => {
   const { userId } = req.params;
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id.toLowerCase() === userId.toLowerCase());
+  if (!requireUserSession(req, res, user)) return;
   const list = (db.coinTransactions || [])
-    .filter(c => c.userId.toLowerCase() === (user?.userId || userId).toLowerCase())
+    .filter(c => c.userId.toLowerCase() === user.userId.toLowerCase())
     .slice(0, 150);
   res.json({ success: true, transactions: list });
 });
 
 app.get('/api/user/:userId/complete-profile-bundle', (req, res) => {
   const { userId } = req.params;
+  const caller = findAuthenticatedCaller(req, db);
+  if (!caller) {
+    return res.status(401).json({
+      success: false,
+      code: 'SESSION_REQUIRED',
+      message: 'सुरक्षित प्रोफाइल डेटा हेतु सक्रिय लॉगिन सेशन आवश्यक है।',
+    });
+  }
   const user = db.users.find(
     u =>
       u.userId.toLowerCase() === userId.toLowerCase() ||
@@ -10494,11 +11226,24 @@ app.get('/api/user/:userId/complete-profile-bundle', (req, res) => {
     return res.status(404).json({ success: false, message: 'User not found' });
   }
   const bundle = buildUserCompleteBundle(db, user);
-  const { password: _pwd, ...safeUser } = bundle.user;
-  res.json({
+  const isOwnerOrSelf =
+    caller.isAdmin ||
+    (caller.user && caller.user.userId.toLowerCase() === user.userId.toLowerCase());
+  if (isOwnerOrSelf) {
+    return res.json({
+      success: true,
+      ...bundle,
+      user: sanitizeUserForClient(bundle.user, caller.sessionToken),
+    });
+  }
+  return res.json({
     success: true,
-    ...bundle,
-    user: safeUser,
+    user: buildPublicPlayerSnapshot(bundle.user),
+    coinTransactions: [],
+    giftHistory: bundle.giftHistory,
+    gamePlayHistory: bundle.gamePlayHistory,
+    joinedRooms: [],
+    gamingSummary: bundle.gamingSummary,
   });
 });
 
@@ -10506,8 +11251,10 @@ app.get('/api/user/:userId/complete-profile-bundle', (req, res) => {
 
 app.get('/api/user/:userId/profile-history', (req, res) => {
   const { userId } = req.params;
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id.toLowerCase() === userId.toLowerCase());
+  if (!requireUserSession(req, res, user)) return;
   const history = (db.profileHistory || [])
-    .filter(p => p.userId.toLowerCase() === userId.toLowerCase())
+    .filter(p => p.userId.toLowerCase() === user.userId.toLowerCase())
     .slice(0, 100);
   res.json({ success: true, history });
 });
@@ -10617,8 +11364,10 @@ app.post('/api/user/session-end', (req, res) => {
 
 app.get('/api/user/:userId/session-history', (req, res) => {
   const { userId } = req.params;
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id.toLowerCase() === userId.toLowerCase());
+  if (!requireUserSession(req, res, user)) return;
   const sessions = (db.activitySessions || [])
-    .filter(s => s.userId.toLowerCase() === userId.toLowerCase())
+    .filter(s => s.userId.toLowerCase() === user.userId.toLowerCase())
     .slice(0, 100);
   res.json({ success: true, sessions });
 });
@@ -10667,7 +11416,7 @@ app.post('/api/user/:userId/server-state', (req, res) => {
   if (voiceEffect) user.voiceEffect = voiceEffect;
 
   saveDatabase(db);
-  res.json({ success: true, user });
+  res.json({ success: true, user: sanitizeUserForRequest(user, req) });
 });
 
 // ======================== HOME PAGE 7-PHOTO POPUP SLIDER SYSTEM ========================
@@ -11021,7 +11770,7 @@ app.post('/api/user/:userId/avatar', (req, res) => {
 
   saveDatabase(db);
   scheduleUserFirestoreSync(db, user.userId);
-  res.json({ success: true, message: 'प्रोफाइल फोटो सफलतापूर्वक अपडेट हो गई!', avatar: user.avatar, user });
+  res.json({ success: true, message: 'प्रोफाइल फोटो सफलतापूर्वक अपडेट हो गई!', avatar: user.avatar, user: sanitizeUserForRequest(user, req) });
 });
 
 // ======================== AUTHENTIC REAL PLAYER ONLINE COUNTER ========================
@@ -11145,7 +11894,7 @@ app.post('/api/gift-cards/redeem', (req, res) => {
     message: `अनुरोध (${redemption.id}) सबमिट हो गया! एडमिन द्वारा असली वाउचर कोड जारी होते ही आपको नोटिफिकेशन मिलेगा।`,
     redemption,
     newBalance: user.coins,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -11156,10 +11905,12 @@ app.get('/api/gift-cards/redemptions', (req, res) => {
     return res.json({ success: true, redemptions: db.giftCardRedemptions || [] });
   }
   if (!userId) {
-    return res.status(400).json({ success: false, message: 'userId or admin authorization is required' });
+    return res.status(401).json({ success: false, message: 'Unauthorized: userId and session required' });
   }
+  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
 
-  const list = (db.giftCardRedemptions || []).filter(r => r.userId.toLowerCase() === userId.toLowerCase());
+  const list = (db.giftCardRedemptions || []).filter(r => r.userId.toLowerCase() === user.userId.toLowerCase());
   res.json({ success: true, redemptions: list });
 });
 
@@ -11331,10 +12082,7 @@ function buildRealNwiTree(database: Database, user: UserProfile): NwiTreeRecord 
 app.get('/api/nwi/tree/:userId', (req, res) => {
   const { userId } = req.params;
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  if (!requireUserSession(req, res, user)) return;
 
   const tree = buildRealNwiTree(db, user);
   res.json({ success: true, tree });
@@ -11347,10 +12095,8 @@ app.post('/api/nwi/claim-level-reward', (req, res) => {
     return res.status(400).json({ success: false, message: 'UserId is required' });
   }
 
-  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
 
   const tree = buildRealNwiTree(db, user);
   const claimedSet = new Set((user.nwiClaimedMemberIds || []).map(id => id.toLowerCase()));
@@ -11403,13 +12149,14 @@ app.post('/api/nwi/claim-level-reward', (req, res) => {
   });
 
   const updatedTree = buildRealNwiTree(db, user);
+  const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
   saveDatabase(db);
   res.json({
     success: true,
     message: `बधाई हो! ₹${pending} की NWI 3-लेवल टीम पैसिव इनकम आपके वॉलेट में सफलतापूर्वक ट्रांसफर हो गई है!`,
     claimedAmount: pending,
     newBalance: user.balance,
-    user,
+    user: sanitizeUserForClient(user, sessionToken),
     tree: updatedTree,
   });
 });
@@ -11421,10 +12168,9 @@ app.post('/api/nwi/activate', (req, res) => {
     return res.status(400).json({ success: false, message: 'UserId is required' });
   }
 
-  const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-  if (!user) {
-    return res.status(404).json({ success: false, message: 'User not found' });
-  }
+  const user = db.users.find(u => u.userId.toLowerCase() === String(userId).toLowerCase() || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
 
   const chosenFee = Number(tierFee) || 200;
   user.chosenServiceName = 'NON WORKING INCOME (NWI)';
@@ -11438,7 +12184,7 @@ app.post('/api/nwi/activate', (req, res) => {
     success: true,
     message: `NWI ₹${chosenFee} 3-Level टीम प्लान सफलतापूर्वक सक्रिय हुआ!`,
     tree,
-    user,
+    user: sanitizeUserForClient(user, sessionToken),
   });
 });
 
@@ -11457,6 +12203,7 @@ app.post('/api/game/voice-rooms/:roomId/upgrade-tier', (req, res) => {
   if (!user || !room) {
     return res.status(404).json({ success: false, message: 'User or Voice Room not found' });
   }
+  if (!requireUserSession(req, res, user)) return;
   if (room.hostUserId !== user.userId && user.role !== 'admin') {
     return res.status(403).json({ success: false, message: 'केवल रूम होस्ट ही प्रीमियम टियर अपग्रेड कर सकते हैं।' });
   }
@@ -11503,7 +12250,7 @@ app.post('/api/game/voice-rooms/:roomId/upgrade-tier', (req, res) => {
     success: true,
     message: `${spec.badgeIcon} आपका रूम अब ${spec.name} बन गया है!`,
     roomPayload: buildRoomDetailPayload(room, user.userId),
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -11513,6 +12260,9 @@ app.post('/api/game/voice-rooms/:roomId/pk/start', (req, res) => {
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress) === String(roomId));
   if (!room) return res.status(404).json({ success: false, message: 'Room not found' });
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
   const dur = Math.min(900, Math.max(60, Number(durationSeconds) || 180));
   const now = Date.now();
   const pkBattle = {
@@ -11547,6 +12297,7 @@ app.post('/api/game/voice-rooms/:roomId/pk/vote', (req, res) => {
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress) === String(roomId));
   if (!user || !room) return res.status(404).json({ success: false, message: 'User or room not found' });
+  if (!requireUserSession(req, res, user)) return;
   if (!room.pkBattle?.active) return res.status(400).json({ success: false, message: 'कोई सक्रिय PK बैटल नहीं चल रहा।' });
 
   const spend = Math.max(0, Math.round(Number(coinsToSpend) || 0));
@@ -11576,7 +12327,7 @@ app.post('/api/game/voice-rooms/:roomId/pk/vote', (req, res) => {
     success: true,
     message: `⚡ ${side === 'blue' ? room.pkBattle.blueLabel : room.pkBattle.redLabel} को +${pts} PK पॉइंट्स मिले!`,
     roomPayload: buildRoomDetailPayload(room, user.userId),
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
@@ -11586,6 +12337,9 @@ app.post('/api/game/voice-rooms/:roomId/pk/end', (req, res) => {
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(r => r.id === roomId || String(r.roomAddress) === String(roomId));
   if (!room || !room.pkBattle) return res.status(404).json({ success: false, message: 'Room or PK not found' });
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
   const red = room.pkBattle.redScore || 0;
   const blue = room.pkBattle.blueScore || 0;
   const winnerLabel = red === blue ? 'Draw (बराबरी)' : red > blue ? room.pkBattle.redLabel : room.pkBattle.blueLabel;
@@ -11608,7 +12362,7 @@ app.post('/api/game/voice-rooms/:roomId/pk/end', (req, res) => {
 app.post('/api/social/relationships/buy-token', (req, res) => {
   const { userId, tokenId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) return;
   const spec = RELATIONSHIP_TOKENS.find(t => t.id === tokenId);
   if (!spec) return res.status(404).json({ success: false, message: 'Relationship token not found' });
 
@@ -11641,13 +12395,14 @@ app.post('/api/social/relationships/buy-token', (req, res) => {
   res.json({
     success: true,
     message: `${spec.badgeIcon} ${spec.hindiName} टोकन आपके बैग में आ गया! अब इसे किसी भी प्लेयर पर लगाएं।`,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 app.post('/api/social/relationships/request', (req, res) => {
   const { userId, targetIdentifier, tokenId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const cleanTarget = String(targetIdentifier || '').trim().replace(/^@+/, '').toLowerCase();
   const target = db.users.find(
     u =>
@@ -11655,7 +12410,7 @@ app.post('/api/social/relationships/request', (req, res) => {
       u.id === targetIdentifier ||
       (cleanTarget && normalizeUsername(u.username) === cleanTarget)
   );
-  if (!user || !target) return res.status(404).json({ success: false, message: 'यूजर या टारगेट प्लेयर नहीं मिला (सही User ID या @username लिखें)।' });
+  if (!target) return res.status(404).json({ success: false, message: 'टारगेट प्लेयर नहीं मिला (सही User ID या @username लिखें)।' });
   if (user.userId === target.userId) return res.status(400).json({ success: false, message: 'आप खुद के साथ रिलेशनशिप टैग नहीं जोड़ सकते।' });
 
   const spec = RELATIONSHIP_TOKENS.find(t => t.id === tokenId);
@@ -11742,14 +12497,14 @@ app.post('/api/social/relationships/request', (req, res) => {
   res.json({
     success: true,
     message: `${spec.badgeIcon} ${target.fullName} को ${spec.tagName} प्रस्ताव भेज दिया गया! उनके स्वीकार करते ही दोनों की प्रोफाइल पर टैग चमकने लगेगा।`,
-    user,
+    user: sanitizeUserForRequest(user, req),
   });
 });
 
 app.post('/api/social/relationships/respond', (req, res) => {
   const { userId, bondId, action } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) return;
   const myBond = (user.activeRelationships || []).find(b => b.id === bondId);
   if (!myBond) return res.status(404).json({ success: false, message: 'Relationship proposal not found' });
   const partner = db.users.find(u => u.userId === myBond.partnerUserId);
@@ -11770,7 +12525,7 @@ app.post('/api/social/relationships/respond', (req, res) => {
       });
     }
     saveDatabase(db);
-    return res.json({ success: true, message: `${myBond.badgeIcon} बधाई हो! ${myBond.partnerName} के साथ ${myBond.tagName} टैग सक्रिय हो गया!`, user });
+    return res.json({ success: true, message: `${myBond.badgeIcon} बधाई हो! ${myBond.partnerName} के साथ ${myBond.tagName} टैग सक्रिय हो गया!`, user: sanitizeUserForRequest(user, req) });
   } else {
     user.activeRelationships = (user.activeRelationships || []).filter(b => b.id !== bondId);
     if (partner && Array.isArray(partner.activeRelationships)) {
@@ -11780,14 +12535,14 @@ app.post('/api/social/relationships/respond', (req, res) => {
       partner.ownedRelationshipTokens.push(myBond.tokenId);
     }
     saveDatabase(db);
-    return res.json({ success: true, message: 'प्रस्ताव अस्वीकार कर दिया गया (टोकन वापस कर दिया गया)।', user });
+    return res.json({ success: true, message: 'प्रस्ताव अस्वीकार कर दिया गया (टोकन वापस कर दिया गया)।', user: sanitizeUserForRequest(user, req) });
   }
 });
 
 app.post('/api/social/relationships/remove', (req, res) => {
   const { userId, bondId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) return;
   const myBond = (user.activeRelationships || []).find(b => b.id === bondId);
   user.activeRelationships = (user.activeRelationships || []).filter(b => b.id !== bondId);
   if (myBond) {
@@ -11797,7 +12552,7 @@ app.post('/api/social/relationships/remove', (req, res) => {
     }
   }
   saveDatabase(db);
-  res.json({ success: true, message: 'रिलेशनशिप टैग हटा दिया गया।', user });
+  res.json({ success: true, message: 'रिलेशनशिप टैग हटा दिया गया।', user: sanitizeUserForRequest(user, req) });
 });
 
 // C. ESP Family System (Create, Join, Invite, Family Coins Donate, Live Family Chat + Gift Effects)
@@ -11823,7 +12578,7 @@ app.get('/api/families/:familyId', (req, res) => {
 app.post('/api/families/create', (req, res) => {
   const { userId, name, emblem, motto, isOpenJoin } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
-  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) return;
   if (user.familyId) return res.status(400).json({ success: false, message: 'नई फैमिली बनाने से पहले अपनी वर्तमान फैमिली छोड़ें।' });
   const cleanName = String(name || '').trim();
   if (cleanName.length < 3) return res.status(400).json({ success: false, message: 'फैमिली का नाम कम से कम 3 अक्षरों का रखें।' });
@@ -11907,15 +12662,16 @@ app.post('/api/families/create', (req, res) => {
   });
 
   saveDatabase(db);
-  res.json({ success: true, message: `🏰 "${cleanName}" फैमिली तैयार हो गई! (ID: ${famCode})`, family: newFam, user });
+  res.json({ success: true, message: `🏰 "${cleanName}" फैमिली तैयार हो गई! (ID: ${famCode})`, family: newFam, user: sanitizeUserForRequest(user, req) });
 });
 
 app.post('/api/families/:familyId/join', (req, res) => {
   const { familyId } = req.params;
   const { userId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const fam = (db.families || []).find(f => f.id === familyId || f.familyCode === familyId);
-  if (!user || !fam) return res.status(404).json({ success: false, message: 'User or Family not found' });
+  if (!fam) return res.status(404).json({ success: false, message: 'Family not found' });
   if (user.familyId && user.familyId !== fam.id) {
     return res.status(400).json({ success: false, message: 'नई फैमिली जॉइन करने के लिए पहले पुरानी फैमिली छोड़ें।' });
   }
@@ -11942,15 +12698,16 @@ app.post('/api/families/:familyId/join', (req, res) => {
   user.familyRole = fam.members.find(m => m.userId === user.userId)?.role || 'Member';
   user.clanName = fam.name;
   saveDatabase(db);
-  res.json({ success: true, message: `${fam.emblem} आप "${fam.name}" फैमिली में शामिल हो गए!`, family: fam, user });
+  res.json({ success: true, message: `${fam.emblem} आप "${fam.name}" फैमिली में शामिल हो गए!`, family: fam, user: sanitizeUserForRequest(user, req) });
 });
 
 app.post('/api/families/:familyId/leave', (req, res) => {
   const { familyId } = req.params;
   const { userId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const fam = (db.families || []).find(f => f.id === familyId);
-  if (!user || !fam) return res.status(404).json({ success: false, message: 'User or Family not found' });
+  if (!fam) return res.status(404).json({ success: false, message: 'Family not found' });
   fam.members = fam.members.filter(m => m.userId !== user.userId);
   if (fam.members.length === 0) {
     db.families = (db.families || []).filter(f => f.id !== fam.id);
@@ -11964,15 +12721,16 @@ app.post('/api/families/:familyId/leave', (req, res) => {
   user.clanName = 'Royal Warriors ESP';
   user.clanRole = 'Member';
   saveDatabase(db);
-  res.json({ success: true, message: 'आपने फैमिली छोड़ दी है।', user });
+  res.json({ success: true, message: 'आपने फैमिली छोड़ दी है।', user: sanitizeUserForRequest(user, req) });
 });
 
 app.post('/api/families/:familyId/donate', (req, res) => {
   const { familyId } = req.params;
   const { userId, amount } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const fam = (db.families || []).find(f => f.id === familyId);
-  if (!user || !fam) return res.status(404).json({ success: false, message: 'User or Family not found' });
+  if (!fam) return res.status(404).json({ success: false, message: 'Family not found' });
   const donateCoins = Math.max(10, Math.round(Number(amount) || 50));
   const before = user.coins || 0;
   if (before < donateCoins) {
@@ -12010,13 +12768,14 @@ app.post('/api/families/:familyId/donate', (req, res) => {
   });
 
   saveDatabase(db);
-  res.json({ success: true, message: `🪙 +${donateCoins} Family Coins दान किए गए!`, family: fam, user });
+  res.json({ success: true, message: `🪙 +${donateCoins} Family Coins दान किए गए!`, family: fam, user: sanitizeUserForRequest(user, req) });
 });
 
 app.post('/api/families/:familyId/invite', (req, res) => {
   const { familyId } = req.params;
   const { userId, targetIdentifier } = req.body || {};
   const sender = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, sender)) return;
   const fam = (db.families || []).find(f => f.id === familyId);
   const cleanTarget = String(targetIdentifier || '').trim().replace(/^@+/, '').toLowerCase();
   const target = db.users.find(
@@ -12024,7 +12783,7 @@ app.post('/api/families/:familyId/invite', (req, res) => {
       u.userId.toLowerCase() === String(targetIdentifier || '').trim().toLowerCase() ||
       (cleanTarget && normalizeUsername(u.username) === cleanTarget)
   );
-  if (!sender || !fam || !target) {
+  if (!fam || !target) {
     return res.status(404).json({ success: false, message: 'प्लेयर नहीं मिला (सही User ID या @username डालें)।' });
   }
   db.notifications.unshift({
@@ -12044,8 +12803,9 @@ app.post('/api/families/:familyId/chat', (req, res) => {
   const { familyId } = req.params;
   const { userId, text } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
   const fam = (db.families || []).find(f => f.id === familyId);
-  if (!user || !fam) return res.status(404).json({ success: false, message: 'User or Family not found' });
+  if (!fam) return res.status(404).json({ success: false, message: 'Family not found' });
   const cleanText = String(text || '').trim();
   if (!cleanText) return res.status(400).json({ success: false, message: 'Message cannot be empty' });
 
@@ -12063,14 +12823,15 @@ app.post('/api/families/:familyId/chat', (req, res) => {
   });
   if (fam.chatMessages.length > 200) fam.chatMessages = fam.chatMessages.slice(-200);
   saveDatabase(db);
-  res.json({ success: true, family: fam, user });
+  res.json({ success: true, family: fam, user: sanitizeUserForRequest(user, req) });
 });
 
 // D. Events Center Endpoints
 app.get('/api/events/:userId', (req, res) => {
   const { userId } = req.params;
   const user = db.users.find(u => u.userId.toLowerCase() === userId.toLowerCase() || u.id === userId);
-  if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.query?.token || '').trim();
 
   const claimed = new Set(user.claimedEventIds || []);
   const events = ESP_EVENTS_CATALOG.map(ev => {
@@ -12089,14 +12850,16 @@ app.get('/api/events/:userId', (req, res) => {
       isClaimed: claimed.has(ev.id),
     };
   });
-  res.json({ success: true, events, user });
+  res.json({ success: true, events, user: sanitizeUserForClient(user, sessionToken) });
 });
 
 app.post('/api/events/claim', (req, res) => {
   const { userId, eventId } = req.body || {};
   const user = db.users.find(u => u.userId === userId || u.id === userId);
+  if (!requireUserSession(req, res, user)) return;
+  const sessionToken = String(req.headers['x-session-token'] || req.body?.sessionToken || '').trim();
   const ev = ESP_EVENTS_CATALOG.find(e => e.id === eventId);
-  if (!user || !ev) return res.status(404).json({ success: false, message: 'User or event not found' });
+  if (!ev) return res.status(404).json({ success: false, message: 'Event not found' });
   if (!Array.isArray(user.claimedEventIds)) user.claimedEventIds = [];
   if (user.claimedEventIds.includes(ev.id)) {
     return res.status(400).json({ success: false, message: 'यह इवेंट रिवॉर्ड पहले ही क्लेम किया जा चुका है!' });
@@ -12131,7 +12894,7 @@ app.post('/api/events/claim', (req, res) => {
   res.json({
     success: true,
     message: `🎉 ${ev.title} का +${ev.coinReward} Coins & +${ev.xpReward} EXP इनाम मिल गया!`,
-    user,
+    user: sanitizeUserForClient(user, sessionToken),
   });
 });
 
@@ -12437,6 +13200,9 @@ app.post('/api/admin/users/create', (req, res) => {
 app.post('/api/game/voice-rooms/:roomId/set-effect', (req, res) => {
   const { roomId } = req.params;
   const { userId, effect } = req.body || {};
+  const caller = findAuthenticatedCaller(req, db);
+  const actor = (userId ? db.users.find(u => u.userId === userId || u.id === userId) : undefined) || caller?.user;
+  if (!isAdminRequestAuthorized(req) && !requireUserSession(req, res, actor)) return;
   const rooms = getOrCreateRooms(db);
   const room = rooms.find(
     r => r.id.toLowerCase() === roomId.toLowerCase() || String(r.roomAddress || '').toLowerCase() === roomId.toLowerCase()
@@ -12551,7 +13317,7 @@ app.post('/api/game/voice-rooms/:roomId/drop-packet', (req, res) => {
   res.json({
     success: true,
     packet,
-    user,
+    user: sanitizeUserForRequest(user, req),
     roomPayload: buildRoomDetailPayload(room, user.userId),
     message: `${pType === 'red' ? '🧧 लाल पैकेट' : '💠 नीला पैकेट'} बारिश शुरू हो गई!`,
   });
@@ -12641,7 +13407,7 @@ app.post('/api/game/voice-rooms/:roomId/claim-packet', (req, res) => {
     xpWon,
     packetType: packet.packetType,
     packet,
-    user,
+    user: sanitizeUserForRequest(user, req),
     roomPayload: buildRoomDetailPayload(room, user.userId),
     message: `🎉 बधाई हो! +${coinsWon} Coins${packet.packetType === 'blue' ? ` व +${xpWon} EXP` : ''} मिले!`,
   });
@@ -12746,7 +13512,7 @@ app.post('/api/dm/send', (req, res) => {
       (m.fromUserId === sender.userId && m.toUserId === recipient.userId) ||
       (m.fromUserId === recipient.userId && m.toUserId === sender.userId)
   );
-  res.json({ success: true, message: msgRecord, thread: thread.slice(-120), user: sender });
+  res.json({ success: true, message: msgRecord, thread: thread.slice(-120), user: sanitizeUserForRequest(sender, req) });
 });
 
 async function startServer() {
@@ -12754,6 +13520,11 @@ async function startServer() {
     const restoreRes = await restoreDatabaseFromFirestore(db);
     if (restoreRes.restored) {
       console.log(`☁️ [FirestoreAutoRestore] Merged/restored ${restoreRes.restoredUsers} users (total: ${restoreRes.totalUsers}).`);
+    }
+    await ensureServerIntakeRsaKeys(db);
+    const sealedPull = await pullSealedRegistrationsIntoDb(db);
+    if (sealedPull.imported > 0) {
+      console.log(`📥 [SealedIntake] Imported ${sealedPull.imported} GitHub Pages / cross-origin registrations.`);
     }
   } catch (err: any) {
     console.warn('[FirestoreAutoRestore] Startup restore skipped:', err?.message || err);
@@ -12818,6 +13589,18 @@ async function startServer() {
         room.chatMessages = room.chatMessages.slice(-80);
       }
       saveDatabase(db);
+    },
+    verifyUserSessionToken: (user, token) => {
+      if (!token) return false;
+      if (Array.isArray(user.terminatedTokens) && user.terminatedTokens.includes(token)) {
+        return false;
+      }
+      const sess = Array.isArray(user.activeSessions)
+        ? user.activeSessions.find(s => s.token === token)
+        : undefined;
+      if (!sess) return false;
+      sess.lastActive = new Date().toISOString();
+      return true;
     },
   });
 

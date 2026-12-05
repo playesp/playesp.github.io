@@ -69,6 +69,12 @@ import {
   pushComplaintToCloud,
   pushContactMessageToCloud,
   pushReferralToCloud,
+  pushGiftToRecipientCloudInbox,
+  pullRecipientGiftInboxFromCloud,
+  fetchPublicIntakeKeyFromCloud,
+  restoreAdminDirectoryFromCloud,
+  pullSealedRegistrationsForAdmin,
+  sha256HexSync,
 } from './firebase.ts';
 
 export const DEFAULT_CLOUD_BACKEND_URL =
@@ -245,8 +251,44 @@ function rememberVaultSecret(userId: string | undefined, secret?: string) {
 }
 
 function sanitizeUserForClientStorage(user: UserProfile): UserProfile {
-  const { password: _pw, terminatedTokens: _tt, ...safeUser } = user as any;
+  const {
+    password: _pw,
+    passwordHash: _pwh,
+    terminatedTokens: _tt,
+    initialFormData: _init,
+    paymentScreenshot: _shot,
+    ...safeUser
+  } = user as any;
   return safeUser as UserProfile;
+}
+
+function buildIdentityLookupHashes(email?: string, phone?: string): string[] {
+  const hashes = new Set<string>();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (cleanEmail && cleanEmail.includes('@') && !cleanEmail.endsWith('@espgaming.club')) {
+    hashes.add(sha256HexSync(`esp_id_lookup_v1|e|${cleanEmail}`));
+  }
+  const phoneTail = normalizePhoneTail(phone || '');
+  if (phoneTail && phoneTail !== '0000000000' && phoneTail.length === 10) {
+    hashes.add(sha256HexSync(`esp_id_lookup_v1|p|${phoneTail}`));
+  }
+  return Array.from(hashes);
+}
+
+function redactUserForLocalBackup(user: UserProfile): UserProfile {
+  const safe = sanitizeUserForClientStorage(user) as any;
+  const existingHashes = Array.isArray(safe.identityHashes) ? safe.identityHashes : [];
+  const computedHashes = buildIdentityLookupHashes(user.email, user.phone);
+  const mergedHashes = Array.from(new Set([...existingHashes, ...computedHashes]));
+  delete safe.phone;
+  delete safe.email;
+  delete safe.fullAddress;
+  delete safe.paymentAddress;
+  delete safe.payoutUpiId;
+  delete safe.paymentUtr;
+  delete safe.activeSessions;
+  safe.identityHashes = mergedHashes;
+  return safe as UserProfile;
 }
 
 function readPendingRegQueue(): PendingRegistrationSync[] {
@@ -328,6 +370,9 @@ function matchesBackupIdentifier(u: any, rawIdentifier: string): boolean {
   const email = String(u.email || '').trim().toLowerCase();
   const phone = String(u.phone || '').trim().toLowerCase();
   const phoneDigits = normalizePhoneTail(phone);
+  const storedHashes: string[] = Array.isArray(u.identityHashes) ? u.identityHashes : [];
+  const emailLookupHash = clean.includes('@') ? sha256HexSync(`esp_id_lookup_v1|e|${clean}`) : '';
+  const phoneLookupHash = inputDigits.length === 10 ? sha256HexSync(`esp_id_lookup_v1|p|${inputDigits}`) : '';
 
   return (
     uid === clean ||
@@ -336,7 +381,9 @@ function matchesBackupIdentifier(u: any, rawIdentifier: string): boolean {
     (gid !== '' && (gid === clean || (cleanNoSpaces.length >= 3 && gid.replace(/\s+/g, '') === cleanNoSpaces))) ||
     (email !== '' && email === clean) ||
     (phone !== '' && phone === clean) ||
-    (inputDigits.length === 10 && phoneDigits.length === 10 && phoneDigits === inputDigits)
+    (inputDigits.length === 10 && phoneDigits.length === 10 && phoneDigits === inputDigits) ||
+    (emailLookupHash !== '' && storedHashes.includes(emailLookupHash)) ||
+    (phoneLookupHash !== '' && storedHashes.includes(phoneLookupHash))
   );
 }
 
@@ -383,7 +430,7 @@ function saveUserToLocalBackup(user: UserProfile, overridePassword?: string) {
     const idx = safeList.findIndex(
       u => (u.userId || '').toLowerCase() === user.userId.toLowerCase()
     );
-    const merged = sanitizeUserForClientStorage(user);
+    const merged = redactUserForLocalBackup(user);
     if (idx >= 0) {
       safeList[idx] = merged;
     } else {
@@ -797,6 +844,33 @@ async function hydrateNewerUserFromCloudVault(
   }
 }
 
+let inMemoryAdminIntakePrivateKeyJwk: any = null;
+
+function mergeReceivedGiftsWalls(
+  localWall?: Record<string, any>,
+  cloudWall?: Record<string, any>
+): Record<string, any> {
+  const merged: Record<string, any> = { ...(localWall || {}) };
+  if (!cloudWall || typeof cloudWall !== 'object') return merged;
+  for (const [k, v] of Object.entries(cloudWall)) {
+    if (!v || typeof v !== 'object') continue;
+    const g = v as any;
+    const prev = merged[k];
+    merged[k] = {
+      id: String(g.id || prev?.id || k),
+      name: String(g.name || prev?.name || 'Gift'),
+      icon: String(g.icon || prev?.icon || '🎁'),
+      count: Math.max(Number(prev?.count || 0), Number(g.count || 0)),
+      coinCost: Number(g.coinCost || prev?.coinCost || 0),
+      charmValue: Number(g.charmValue || prev?.charmValue || 0),
+      coinsReturned: Math.max(Number(prev?.coinsReturned || 0), Number(g.coinsReturned || 0)),
+      ...(g.lastReceivedAt || prev?.lastReceivedAt ? { lastReceivedAt: String(g.lastReceivedAt || prev?.lastReceivedAt) } : {}),
+      ...(g.lastSenderName || prev?.lastSenderName ? { lastSenderName: String(g.lastSenderName || prev?.lastSenderName) } : {}),
+    };
+  }
+  return merged;
+}
+
 export const api = {
   getStoredUser(): UserProfile | null {
     try {
@@ -863,13 +937,13 @@ export const api = {
     const defaultSettings: PlatformSettings = {
       ownerName: 'SANTOSH KUMAR',
       ownerSponsorId: 'EMO-MOM-MMO',
-      adminUpiId: '8877490845@SPICEPAY',
-      adminPayeeName: 'VIKAS KUMAR',
+      adminUpiId: '',
+      adminPayeeName: 'ESP PLATFORM',
       adminQrCodeUrl: '',
       contactAddress: 'ESP Headquarters, Bihar, India',
-      supportPhone: '+91 8877490845',
-      supportEmail: 'ioisplatform@gmail.com',
-      whatsappNumber: '8877490845',
+      supportPhone: '',
+      supportEmail: '',
+      whatsappNumber: '',
       minWithdrawal: 50,
       defaultReferralCommissionRate: 0.40,
       blogReferenceUrl: 'https://emofi100.blogspot.com/2024/03/earning-service-platform-esp.html?m=1',
@@ -1525,6 +1599,63 @@ export const api = {
     throw new Error(data.message || 'पासवर्ड रीसेट असफल');
   },
 
+  async requestResetOtp(identifier: string, verifyPhone: string): Promise<{
+    success: boolean;
+    resetToken: string;
+    deliveryMode: 'sms' | 'preview';
+    maskedTarget: string;
+    expiresInSeconds: number;
+    previewOtp?: string;
+    message: string;
+  }> {
+    const res = await apiFetch('/api/auth/request-reset-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, verifyPhone }),
+    });
+    const data = await res.json();
+    if (!data.success) {
+      throw new Error(data.message || 'OTP भेजने में समस्या आई।');
+    }
+    return data;
+  },
+
+  async verifyResetOtp(payload: {
+    resetToken: string;
+    identifier: string;
+    verifyPhone: string;
+    otp: string;
+    newPassword: string;
+  }): Promise<{
+    success: boolean;
+    userId: string;
+    fullName: string;
+    message: string;
+  }> {
+    const res = await apiFetch('/api/auth/verify-reset-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!data.success) {
+      throw new Error(data.message || 'OTP सत्यापन असफल रहा।');
+    }
+    const nextPass = payload.newPassword.trim();
+    const backups = readAllLocalBackupUsers().filter(u => u.userId.toLowerCase() === data.userId.toLowerCase());
+    if (backups[0]) {
+      const nextUser = { ...backups[0], password: nextPass, updatedAt: new Date().toISOString() };
+      saveUserToLocalBackup(nextUser, nextPass);
+      void pushDeviceSyncVault(nextUser, nextPass).catch(() => {});
+      void pushHistoryVault(nextUser, readLedgerCache(nextUser.userId), nextPass).catch(() => {});
+    } else {
+      const stubUser = { userId: data.userId, fullName: data.fullName, password: nextPass };
+      void pushDeviceSyncVault(stubUser, nextPass).catch(() => {});
+      void pushHistoryVault(stubUser, readLedgerCache(data.userId), nextPass).catch(() => {});
+    }
+    return data;
+  },
+
   async verifySession(userId?: string): Promise<{
     valid: boolean;
     user?: UserProfile;
@@ -1694,11 +1825,65 @@ export const api = {
   },
 
   async getAdminOverview(adminPassword: string) {
+    const effectivePass = String(adminPassword || this.getStoredAdminPass() || '').trim();
     const res = await apiFetch('/api/admin/overview', {
-      headers: { 'x-admin-password': adminPassword },
+      headers: { 'x-admin-password': effectivePass },
     });
-    const data = await res.json();
+    let data = await res.json();
     if (!data.success) throw new Error(data.message || 'Admin authentication failed');
+
+    // On GitHub Pages / 2nd device / offline static fallback, hydrate ALL 17+ members + queues from encrypted Admin Directory + sealed GitHub registrations
+    const isOfflineOrSmall =
+      remoteCloudOffline ||
+      sameOriginStaticDetected ||
+      !Array.isArray(data.users) ||
+      data.users.length <= 2;
+    if (isOfflineOrSmall && effectivePass) {
+      try {
+        const dir = await restoreAdminDirectoryFromCloud(effectivePass);
+        if (dir && Array.isArray(dir.users) && dir.users.length > 0) {
+          if (dir.adminIntakePrivateKeyJwk) {
+            inMemoryAdminIntakePrivateKeyJwk = dir.adminIntakePrivateKeyJwk;
+          }
+          const sealedUsers = inMemoryAdminIntakePrivateKeyJwk
+            ? await pullSealedRegistrationsForAdmin(inMemoryAdminIntakePrivateKeyJwk).catch(() => [])
+            : [];
+          const combinedUsers = [...dir.users, ...sealedUsers];
+          await apiFetch('/api/admin/import-cloud-users', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-admin-password': effectivePass,
+            },
+            body: JSON.stringify({
+              adminPassword: effectivePass,
+              seedFromVerifiedCloudDir: true,
+              users: combinedUsers,
+              payouts: dir.payouts || [],
+              coinRecharges: dir.coinRecharges || [],
+              giftCardRedemptions: dir.giftCardRedemptions || [],
+              complaints: dir.complaints || [],
+              contactMessages: dir.contactMessages || [],
+              referrals: dir.referrals || [],
+              giftHistory: dir.giftHistory || [],
+              coinTransactions: dir.coinTransactions || [],
+              settings: dir.settings,
+              services: dir.services,
+              homeSliderPhotos: dir.homeSliderPhotos,
+            }),
+          }).catch(() => null);
+          const refreshedRes = await apiFetch('/api/admin/overview', {
+            headers: { 'x-admin-password': effectivePass },
+          });
+          const refreshedData = await refreshedRes.json();
+          if (refreshedData?.success) {
+            data = refreshedData;
+          }
+        }
+      } catch {
+        // non-fatal cloud directory hydrate fallback
+      }
+    }
     return data;
   },
 
@@ -2120,6 +2305,60 @@ export const api = {
     return data;
   },
 
+  async getPaymentGatewayStatus(): Promise<{
+    success: boolean;
+    automatedEnabled: boolean;
+    keyId: string;
+    provider: string;
+    fallbackMode: string;
+  }> {
+    try {
+      const res = await apiFetch('/api/payments/gateway-status');
+      const data = await res.json();
+      return {
+        success: Boolean(data?.success),
+        automatedEnabled: Boolean(data?.automatedEnabled),
+        keyId: String(data?.keyId || ''),
+        provider: String(data?.provider || 'razorpay'),
+        fallbackMode: String(data?.fallbackMode || 'manual_utr'),
+      };
+    } catch {
+      return { success: false, automatedEnabled: false, keyId: '', provider: 'razorpay', fallbackMode: 'manual_utr' };
+    }
+  },
+
+  async createAutomatedPaymentOrder(userId: string, packId: string, purpose: 'coin_recharge' = 'coin_recharge') {
+    const res = await apiFetch('/api/payments/create-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, packId, purpose }),
+    });
+    return await res.json();
+  },
+
+  async verifyAutomatedPaymentOrder(payload: {
+    userId: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }) {
+    const res = await apiFetch('/api/payments/verify-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message || 'पेमेंट सत्यापन असफल रहा।');
+    if (data.order) void pushCoinRechargeToCloud(data.order).catch(() => {});
+    if (data.user) {
+      this.setStoredUser(data.user);
+      void syncUserToFirestore(data.user, true).catch(() => {});
+      const vaultPass = resolvePasswordForUser(data.user);
+      if (vaultPass) void pushDeviceSyncVault(data.user, vaultPass).catch(() => {});
+    }
+    return data;
+  },
+
   // Note: Coins cannot be converted into real INR cash; users buy/earn coins strictly for in-app items, VIP, frames & games.
 
   async sendRoomGift(
@@ -2161,6 +2400,9 @@ export const api = {
       }).catch(() => {});
     } else if (data.giftRecord) {
       void pushGiftHistoryToCloud(data.giftRecord).catch(() => {});
+    }
+    if (data.giftRecord) {
+      void pushGiftToRecipientCloudInbox(data.giftRecord, data.recipientSummary).catch(() => {});
     }
     return data;
   },
@@ -2217,6 +2459,8 @@ export const api = {
     all: GiftHistoryRecord[];
     totalSentCoins: number;
     totalReceivedCharms: number;
+    totalReceivedCoinsReturn: number;
+    totalReceivedGiftItems: number;
     totalSentCount: number;
     totalReceivedCount: number;
     totalCashbackCoins: number;
@@ -2254,18 +2498,54 @@ export const api = {
     const targetLower = resolvedId.toLowerCase();
     const isSelf = Boolean(stored && stored.userId.toLowerCase() === targetLower);
     const pass = isSelf && stored ? resolvePasswordForUser(stored) : '';
-    const vaultHist = pass ? await pullHistoryVault(resolvedId, pass).catch(() => null) : null;
-    const cache = readLedgerCache(resolvedId);
-
     const hasQueryFilters = Boolean(
       (options?.context && options.context !== 'all') ||
         (options?.direction && options.direction !== 'all') ||
         (options?.q && options.q.trim())
     );
 
+    const [vaultHist, cloudInbox] = await Promise.all([
+      pass ? pullHistoryVault(resolvedId, pass).catch(() => null) : Promise.resolve(null),
+      !hasQueryFilters ? pullRecipientGiftInboxFromCloud(resolvedId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const cache = readLedgerCache(resolvedId);
+
     const secondaryRecords = hasQueryFilters
       ? []
-      : [...(vaultHist?.giftHistory || []), ...(cache.giftHistory || [])];
+      : [...(vaultHist?.giftHistory || []), ...(cache.giftHistory || []), ...(cloudInbox?.recentGifts || [])];
+
+    // If running offline/GitHub Pages fallback and cloud inbox has new received gifts, credit static DB once
+    if (
+      isSelf &&
+      !hasQueryFilters &&
+      cloudInbox &&
+      serverData?.ledgerSource !== 'backend_ledger' &&
+      (cloudInbox.recentGifts.length > 0 || Object.keys(cloudInbox.receivedGifts).length > 0)
+    ) {
+      try {
+        const recRes = await apiFetch('/api/game/reconcile-received-gifts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: resolvedId,
+            recentGifts: cloudInbox.recentGifts,
+            receivedGifts: cloudInbox.receivedGifts,
+            totalReceivedCharms: cloudInbox.totalReceivedCharms,
+          }),
+        });
+        const recData = await recRes.json();
+        if (stored && recData?.success && recData.user && (recData.addedGifts > 0 || recData.coinsCredited > 0)) {
+          this.setStoredUser({
+            ...stored,
+            coins: recData.user.coins,
+            charms: recData.user.charms,
+            receivedGifts: recData.user.receivedGifts,
+          });
+        }
+      } catch {
+        // non-fatal offline reconciliation
+      }
+    }
 
     const mergedAll = mergeUniqueRecords<GiftHistoryRecord>(
       serverData?.all || [],
@@ -2286,6 +2566,8 @@ export const api = {
     const received = mergedAll.filter(g => String(g.recipientId || '').toLowerCase() === targetLower);
     const computedSentCoins = sent.reduce((s, g) => s + Number(g.coinsSpent ?? g.coinCost ?? 0), 0);
     const computedRecvCharms = received.reduce((s, g) => s + Number(g.charmsEarned ?? g.charmValue ?? 0), 0);
+    const computedRecvCoinsReturn = received.reduce((s, g) => s + Number(g.recipientCoinsReturn ?? 0), 0);
+    const computedRecvItems = received.reduce((s, g) => s + Math.max(1, Number(g.quantity) || 1), 0);
     const computedCashback = sent.reduce((s, g) => s + Number(g.cashbackCoins ?? 0), 0);
 
     return {
@@ -2297,23 +2579,37 @@ export const api = {
         typeof serverData?.totalSentCoins === 'number'
           ? Math.max(serverData.totalSentCoins, computedSentCoins)
           : computedSentCoins,
-      totalReceivedCharms:
-        typeof serverData?.totalReceivedCharms === 'number'
-          ? Math.max(serverData.totalReceivedCharms, computedRecvCharms)
-          : computedRecvCharms,
+      totalReceivedCharms: Math.max(
+        typeof serverData?.totalReceivedCharms === 'number' ? serverData.totalReceivedCharms : 0,
+        cloudInbox?.totalReceivedCharms || 0,
+        computedRecvCharms
+      ),
+      totalReceivedCoinsReturn: Math.max(
+        typeof serverData?.totalReceivedCoinsReturn === 'number' ? serverData.totalReceivedCoinsReturn : 0,
+        cloudInbox?.totalReceivedCoinsReturn || 0,
+        computedRecvCoinsReturn
+      ),
+      totalReceivedGiftItems: Math.max(
+        typeof serverData?.totalReceivedGiftItems === 'number' ? serverData.totalReceivedGiftItems : 0,
+        cloudInbox?.totalReceivedGiftItems || 0,
+        computedRecvItems
+      ),
       totalSentCount:
         typeof serverData?.totalSentCount === 'number'
           ? Math.max(serverData.totalSentCount, sent.length)
           : sent.length,
-      totalReceivedCount:
-        typeof serverData?.totalReceivedCount === 'number'
-          ? Math.max(serverData.totalReceivedCount, received.length)
-          : received.length,
+      totalReceivedCount: Math.max(
+        typeof serverData?.totalReceivedCount === 'number' ? serverData.totalReceivedCount : 0,
+        cloudInbox?.totalReceivedCount || 0,
+        received.length
+      ),
       totalCashbackCoins:
         typeof serverData?.totalCashbackCoins === 'number'
           ? Math.max(serverData.totalCashbackCoins, computedCashback)
           : computedCashback,
-      ledgerSource: String(serverData?.ledgerSource || (vaultHist ? 'cloud_vault' : 'local_cache')),
+      ledgerSource: String(
+        serverData?.ledgerSource || (cloudInbox ? 'cloud_recipient_inbox' : vaultHist ? 'cloud_vault' : 'local_cache')
+      ),
       resolvedUserId: resolvedId,
       ledgerUpdatedAt: String(serverData?.ledgerUpdatedAt || new Date().toISOString()),
     };
@@ -2865,9 +3161,12 @@ export const api = {
   },
 
   async getAdminComplaints(adminPassword: string, status?: string): Promise<UserComplaint[]> {
-    const query = new URLSearchParams({ adminPassword });
+    const query = new URLSearchParams();
     if (status) query.set('status', status);
-    const res = await apiFetch(`/api/admin/complaints?${query.toString()}`);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    const res = await apiFetch(`/api/admin/complaints${qs}`, {
+      headers: { 'x-admin-password': adminPassword },
+    });
     const data = await res.json();
     return data.complaints || [];
   },
@@ -2980,21 +3279,57 @@ export const api = {
     const stored = this.getStoredUser();
     const isSelf = stored && stored.userId.toLowerCase() === userId.toLowerCase();
     const pass = isSelf ? resolvePasswordForUser(stored) : '';
-    const [cloudVaultUser, cloudHistoryVault] = pass
-      ? await Promise.all([
-          pullUserFromDeviceVault(userId, pass).catch(() => null),
-          pullHistoryVault(userId, pass).catch(() => null),
-        ])
-      : [null, null];
+    const [cloudVaultUser, cloudHistoryVault, cloudInbox] = await Promise.all([
+      pass ? pullUserFromDeviceVault(userId, pass).catch(() => null) : Promise.resolve(null),
+      pass ? pullHistoryVault(userId, pass).catch(() => null) : Promise.resolve(null),
+      pullRecipientGiftInboxFromCloud(userId).catch(() => null),
+    ]);
 
     const cache = readLedgerCache(userId);
-    const baseUser: UserProfile = {
+    let baseUser: UserProfile = {
       ...(stored || ({} as UserProfile)),
       ...(serverBundle?.user || {}),
       ...(cloudVaultUser && shouldAdoptCloudUserSnapshot((serverBundle?.user || stored || {}) as UserProfile, cloudVaultUser)
         ? cloudVaultUser
         : {}),
     };
+
+    if (cloudInbox) {
+      baseUser = {
+        ...baseUser,
+        charms: Math.max(Number(baseUser.charms || 0), Number(cloudInbox.totalReceivedCharms || 0)),
+        receivedGifts: mergeReceivedGiftsWalls(baseUser.receivedGifts, cloudInbox.receivedGifts),
+      };
+      if (
+        isSelf &&
+        serverBundle?.giftHistory?.ledgerSource !== 'backend_ledger' &&
+        (cloudInbox.recentGifts.length > 0 || Object.keys(cloudInbox.receivedGifts).length > 0)
+      ) {
+        try {
+          const recRes = await apiFetch('/api/game/reconcile-received-gifts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: baseUser.userId || userId,
+              recentGifts: cloudInbox.recentGifts,
+              receivedGifts: cloudInbox.receivedGifts,
+              totalReceivedCharms: cloudInbox.totalReceivedCharms,
+            }),
+          });
+          const recData = await recRes.json();
+          if (recData?.success && recData.user) {
+            baseUser = {
+              ...baseUser,
+              coins: Math.max(Number(baseUser.coins || 0), Number(recData.user.coins || 0)),
+              charms: Math.max(Number(baseUser.charms || 0), Number(recData.user.charms || 0)),
+              receivedGifts: mergeReceivedGiftsWalls(baseUser.receivedGifts, recData.user.receivedGifts),
+            };
+          }
+        } catch {
+          // non-fatal offline reconciliation
+        }
+      }
+    }
 
     const coinTransactions = mergeUniqueRecords<CoinTransactionRecord>(
       serverBundle?.coinTransactions || [],
@@ -3010,7 +3345,7 @@ export const api = {
       : [];
     const giftHistory = mergeUniqueRecords<GiftHistoryRecord>(
       serverGiftList,
-      [...(cloudHistoryVault?.giftHistory || []), ...(cache.giftHistory || [])],
+      [...(cloudHistoryVault?.giftHistory || []), ...(cache.giftHistory || []), ...(cloudInbox?.recentGifts || [])],
       'createdAt',
       250
     ).filter(
@@ -3043,16 +3378,33 @@ export const api = {
     const giftReceived = giftHistory.filter(g => String(g.recipientId || '').toLowerCase() === canonicalUidLower);
     const computedSentCoins = giftSent.reduce((sum, g) => sum + Math.max(0, Number(g.coinsSpent ?? g.coinCost ?? 0)), 0);
     const computedReceivedCharms = giftReceived.reduce((sum, g) => sum + Math.max(0, Number(g.charmsEarned ?? g.charmValue ?? 0)), 0);
+    const computedReceivedCoinsReturn = giftReceived.reduce((sum, g) => sum + Math.max(0, Number(g.recipientCoinsReturn ?? 0)), 0);
+    const computedReceivedGiftItems = giftReceived.reduce((sum, g) => sum + Math.max(1, Number(g.quantity) || 1), 0);
     const computedCashback = giftSent.reduce((sum, g) => sum + Math.max(0, Number(g.cashbackCoins ?? 0)), 0);
 
     const totalSentCoins =
       typeof serverBundle?.giftHistory?.totalSentCoins === 'number'
         ? Math.max(serverBundle.giftHistory.totalSentCoins, computedSentCoins)
         : computedSentCoins;
-    const totalReceivedCharms =
-      typeof serverBundle?.giftHistory?.totalReceivedCharms === 'number'
-        ? Math.max(serverBundle.giftHistory.totalReceivedCharms, computedReceivedCharms)
-        : computedReceivedCharms;
+    const totalReceivedCharms = Math.max(
+      typeof serverBundle?.giftHistory?.totalReceivedCharms === 'number' ? serverBundle.giftHistory.totalReceivedCharms : 0,
+      cloudInbox?.totalReceivedCharms || 0,
+      computedReceivedCharms
+    );
+    const totalReceivedCoinsReturn = Math.max(
+      typeof serverBundle?.giftHistory?.totalReceivedCoinsReturn === 'number'
+        ? serverBundle.giftHistory.totalReceivedCoinsReturn
+        : 0,
+      cloudInbox?.totalReceivedCoinsReturn || 0,
+      computedReceivedCoinsReturn
+    );
+    const totalReceivedGiftItems = Math.max(
+      typeof serverBundle?.giftHistory?.totalReceivedGiftItems === 'number'
+        ? serverBundle.giftHistory.totalReceivedGiftItems
+        : 0,
+      cloudInbox?.totalReceivedGiftItems || 0,
+      computedReceivedGiftItems
+    );
 
     return {
       success: true,
@@ -3064,19 +3416,26 @@ export const api = {
         all: giftHistory,
         totalSentCoins,
         totalReceivedCharms,
+        totalReceivedCoinsReturn,
+        totalReceivedGiftItems,
         totalSentCount:
           typeof serverBundle?.giftHistory?.totalSentCount === 'number'
             ? Math.max(serverBundle.giftHistory.totalSentCount, giftSent.length)
             : giftSent.length,
-        totalReceivedCount:
+        totalReceivedCount: Math.max(
           typeof serverBundle?.giftHistory?.totalReceivedCount === 'number'
-            ? Math.max(serverBundle.giftHistory.totalReceivedCount, giftReceived.length)
-            : giftReceived.length,
+            ? serverBundle.giftHistory.totalReceivedCount
+            : 0,
+          cloudInbox?.totalReceivedCount || 0,
+          giftReceived.length
+        ),
         totalCashbackCoins:
           typeof serverBundle?.giftHistory?.totalCashbackCoins === 'number'
             ? Math.max(serverBundle.giftHistory.totalCashbackCoins, computedCashback)
             : computedCashback,
-        ledgerSource: serverBundle?.giftHistory?.ledgerSource || (cloudHistoryVault ? 'cloud_vault' : 'local_cache'),
+        ledgerSource:
+          serverBundle?.giftHistory?.ledgerSource ||
+          (cloudInbox ? 'cloud_recipient_inbox' : cloudHistoryVault ? 'cloud_vault' : 'local_cache'),
         resolvedUserId: baseUser.userId || userId,
         ledgerUpdatedAt: serverBundle?.giftHistory?.ledgerUpdatedAt || new Date().toISOString(),
       },
@@ -3149,7 +3508,9 @@ export const api = {
     onlineUsers: any[];
     recentSessions: OnlineActivitySession[];
   }> {
-    const res = await apiFetch(`/api/admin/users/activity-overview?adminPassword=${encodeURIComponent(adminPassword)}`);
+    const res = await apiFetch('/api/admin/users/activity-overview', {
+      headers: { 'x-admin-password': adminPassword },
+    });
     return await res.json();
   },
 
@@ -3234,7 +3595,9 @@ export const api = {
   },
 
   async getAdminContactMessages(adminPassword: string): Promise<ContactMessage[]> {
-    const res = await apiFetch(`/api/admin/contact-messages?adminPassword=${encodeURIComponent(adminPassword)}`);
+    const res = await apiFetch('/api/admin/contact-messages', {
+      headers: { 'x-admin-password': adminPassword },
+    });
     const data = await res.json();
     return data.messages || [];
   },
@@ -3640,8 +4003,10 @@ export const api = {
     try {
       const query = new URLSearchParams();
       if (userId) query.set('userId', userId);
-      if (adminPassword) query.set('adminPassword', adminPassword);
-      const res = await apiFetch(`/api/gift-cards/redemptions?${query.toString()}`);
+      const qs = query.toString() ? `?${query.toString()}` : '';
+      const res = await apiFetch(`/api/gift-cards/redemptions${qs}`, {
+        headers: adminPassword ? { 'x-admin-password': adminPassword } : undefined,
+      });
       const data = await res.json();
       return data.redemptions || [];
     } catch {
@@ -3803,7 +4168,9 @@ export const api = {
 
   async getPlanUpgrades(adminPassword: string): Promise<{ success: boolean; upgrades: PlanUpgradeRequest[] }> {
     try {
-      const res = await apiFetch(`/api/admin/upgrades?adminPassword=${encodeURIComponent(adminPassword)}`);
+      const res = await apiFetch('/api/admin/upgrades', {
+        headers: { 'x-admin-password': adminPassword },
+      });
       return await res.json();
     } catch {
       return { success: false, upgrades: [] };
@@ -4206,7 +4573,14 @@ export const api = {
   async getAdminAuthStatus(): Promise<{ success: boolean; needsSetup: boolean; maxDevices: number }> {
     try {
       const res = await apiFetch('/api/admin/auth/status');
-      return await res.json();
+      const data = await res.json();
+      if (data?.needsSetup) {
+        const intake = await fetchPublicIntakeKeyFromCloud(true).catch(() => null);
+        if (intake?.hasAdminPassword) {
+          return { ...data, needsSetup: false };
+        }
+      }
+      return data;
     } catch {
       return { success: true, needsSetup: false, maxDevices: 4 };
     }
@@ -4236,18 +4610,19 @@ export const api = {
     opts?: { replaceSessionId?: string; replaceOldestDevice?: boolean }
   ): Promise<{ success: boolean; adminToken: string; activeSessions: AdminSession[]; maxDevices: number }> {
     const deviceInfo = detectClientDevice();
+    const loginReqBody = JSON.stringify({
+      adminPassword,
+      deviceId: deviceInfo.deviceId,
+      deviceInfo,
+      replaceSessionId: opts?.replaceSessionId,
+      replaceOldestDevice: opts?.replaceOldestDevice,
+    });
     const res = await apiFetch('/api/admin/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        adminPassword,
-        deviceId: deviceInfo.deviceId,
-        deviceInfo,
-        replaceSessionId: opts?.replaceSessionId,
-        replaceOldestDevice: opts?.replaceOldestDevice,
-      }),
+      body: loginReqBody,
     });
-    const data = await res.json();
+    let data = await res.json();
     if (data.code === 'DEVICE_LIMIT_REACHED' || res.status === 409) {
       const err: any = new Error(data.message || 'Admin Panel अधिकतम 4 डिवाइसेस पर लॉगिन है!');
       err.code = 'DEVICE_LIMIT_REACHED';
@@ -4255,6 +4630,50 @@ export const api = {
       err.activeSessions = data.activeSessions || [];
       throw err;
     }
+
+    // If local/offline fallback on Device 2 or GitHub Pages didn't have master password hash yet, decrypt encrypted Admin Directory from Firestore using the entered password!
+    if (!data.success) {
+      const dir = await restoreAdminDirectoryFromCloud(adminPassword).catch(() => null);
+      if (dir && Array.isArray(dir.users) && dir.users.length > 0) {
+        if (dir.adminIntakePrivateKeyJwk) {
+          inMemoryAdminIntakePrivateKeyJwk = dir.adminIntakePrivateKeyJwk;
+        }
+        const sealedUsers = inMemoryAdminIntakePrivateKeyJwk
+          ? await pullSealedRegistrationsForAdmin(inMemoryAdminIntakePrivateKeyJwk).catch(() => [])
+          : [];
+        await apiFetch('/api/admin/import-cloud-users', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-admin-password': adminPassword,
+          },
+          body: JSON.stringify({
+            adminPassword,
+            seedFromVerifiedCloudDir: true,
+            users: [...dir.users, ...sealedUsers],
+            payouts: dir.payouts || [],
+            coinRecharges: dir.coinRecharges || [],
+            giftCardRedemptions: dir.giftCardRedemptions || [],
+            complaints: dir.complaints || [],
+            contactMessages: dir.contactMessages || [],
+            referrals: dir.referrals || [],
+            giftHistory: dir.giftHistory || [],
+            coinTransactions: dir.coinTransactions || [],
+            settings: dir.settings,
+            services: dir.services,
+            homeSliderPhotos: dir.homeSliderPhotos,
+          }),
+        }).catch(() => null);
+
+        const retryRes = await apiFetch('/api/admin/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: loginReqBody,
+        });
+        data = await retryRes.json();
+      }
+    }
+
     if (!data.success) throw new Error(data.message || 'गलत Admin Password!');
     this.setStoredAdmin(true, adminPassword, data.adminToken);
     return data;

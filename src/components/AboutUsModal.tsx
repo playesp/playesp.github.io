@@ -86,23 +86,23 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({ isOpen, onClose, set
                 </div>
               </div>
 
-              {/* Operations Head */}
+              {/* Operations & Verification */}
               <div className="p-4 rounded-md bg-[#f5f8ff] border border-blue-200 flex items-start space-x-3.5 shadow-2xs">
                 <img
                   src="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80"
-                  alt="Vikas Kumar"
+                  alt="ESP Operations Desk"
                   className="w-14 h-14 rounded-md object-cover border-2 border-[#2874f0] shadow-2xs shrink-0"
                 />
                 <div className="space-y-1">
                   <div className="flex items-center space-x-1.5">
-                    <h5 className="font-bold text-sm sm:text-base text-[#212121]">VIKAS KUMAR</h5>
+                    <h5 className="font-bold text-sm sm:text-base text-[#212121]">ESP Verification Team</h5>
                     <Award className="w-4 h-4 text-[#2874f0] shrink-0" />
                   </div>
                   <span className="text-[10px] font-bold uppercase text-[#2874f0] block">
-                    Head of Operations &amp; Accounts Verification
+                    Operations &amp; Accounts Verification
                   </span>
                   <p className="text-[11px] text-slate-600 leading-tight">
-                    Payee: <code className="bg-blue-100 px-1.5 py-0.5 rounded-sm text-[#2874f0] font-semibold">8877490845@SPICEPAY</code>. बैंक यूटीआर ऑडिट, 12-अंक वेरिफिकेशन व आईडी कार्ड स्वीकृति।
+                    बैंक यूटीआर ऑडिट, 12-अंक वेरिफिकेशन, पेआउट समीक्षा व डिजिटल आईडी कार्ड स्वीकृति।
                   </p>
                 </div>
               </div>
@@ -157,7 +157,7 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({ isOpen, onClose, set
             </div>
 
             <div className="shrink-0 text-xs text-[#388e3c] font-bold">
-              📞 +91 {settings.whatsappNumber}
+              🛡️ Official In-App Support Desk
             </div>
           </div>
         </div>

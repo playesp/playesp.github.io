@@ -135,7 +135,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
       `👇 मेरे डायरेक्ट रेफरल लिंक से अभी जुड़ें और प्रतिदिन ₹500 - ₹2,000 कमाएं:\n` +
       `${referralUrl}\n\n` +
       `🌐 ऑफिशियल पोर्टल: https://playesp.github.io/\n` +
-      `📧 सपोर्ट ईमेल: ${settings?.supportEmail || 'ioisplatform@gmail.com'}`
+      `💬 सहायता: ESP इन-ऐप Helpdesk & Telegram`
     );
     return `https://api.whatsapp.com/send?text=${text}`;
   };
@@ -656,7 +656,7 @@ export const DigitalIdCard: React.FC<DigitalIdCardProps> = ({
                 >
                   playesp.github.io
                 </a>
-                <span className="text-slate-400 block mt-1">Email: {settings?.supportEmail || 'ioisplatform@gmail.com'}</span>
+                <span className="text-slate-400 block mt-1">Support: In-App Helpdesk</span>
               </div>
             </div>
 

@@ -638,6 +638,12 @@ export async function syncSingleUserToFirestoreRest(
             ],
           }),
         });
+      } else {
+        const ownPhone = !phEx || String(phEx.userId || '').toLowerCase() === safeUserId.toLowerCase();
+        const ownEmail = !emEx || String(emEx.userId || '').toLowerCase() === safeUserId.toLowerCase();
+        if (ownPhone && ownEmail) {
+          await fsCreateDoc('cloud_registrations', safeUserId, regDoc);
+        }
       }
     } catch {
       // non-fatal
@@ -1033,6 +1039,7 @@ function buildCompactCloudBackupPayload(dbContext: any): string {
     version: 1,
     updatedAt: new Date().toISOString(),
     adminMasterKeyHash: dbContext?.adminMasterKeyHash || '',
+    adminIntakeRsaKeys: dbContext?.adminIntakeRsaKeys || null,
     settings: dbContext?.settings || {},
     services: Array.isArray(dbContext?.services) ? dbContext.services : [],
     homeSliderPhotos: Array.isArray(dbContext?.homeSliderPhotos) ? dbContext.homeSliderPhotos : [],
@@ -1470,6 +1477,9 @@ export async function restoreDatabaseFromFirestore(dbContext: any): Promise<{
 
     if (cloudData.adminMasterKeyHash && !dbContext.adminMasterKeyHash) {
       dbContext.adminMasterKeyHash = cloudData.adminMasterKeyHash;
+    }
+    if (cloudData.adminIntakeRsaKeys && !dbContext.adminIntakeRsaKeys) {
+      dbContext.adminIntakeRsaKeys = cloudData.adminIntakeRsaKeys;
     }
     if (cloudData.settings && (!dbContext.settings || restoredUsers > 0)) {
       dbContext.settings = { ...(cloudData.settings || {}), ...(dbContext.settings || {}) };

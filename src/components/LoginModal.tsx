@@ -71,6 +71,12 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
+  const [resetStep, setResetStep] = useState<'request' | 'verify'>('request');
+  const [resetToken, setResetToken] = useState('');
+  const [resetOtp, setResetOtp] = useState('');
+  const [resetMaskedTarget, setResetMaskedTarget] = useState('');
+  const [resetPreviewOtp, setResetPreviewOtp] = useState('');
+  const [resetInfoMsg, setResetInfoMsg] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -96,6 +102,11 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
     setDeviceConflictSessions(null);
     setFoundAccount(null);
     setResetSuccessMsg(null);
+    setResetStep('request');
+    setResetOtp('');
+    setResetToken('');
+    setResetPreviewOtp('');
+    setResetInfoMsg(null);
     if (nextMode === 'forget-password' && identifier && !resetIdentifier) {
       setResetIdentifier(identifier);
     }
@@ -153,13 +164,37 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
     }
   };
 
-  const handleForgetPasswordSubmit = async (e: React.FormEvent) => {
+  const handleRequestResetOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetIdentifier.trim() || !verifyPhone.trim() || !newPassword.trim()) {
-      setErrorMsg('कृपया सभी आवश्यक जानकारी भरें।');
+    if (!resetIdentifier.trim() || !verifyPhone.trim()) {
+      setErrorMsg('कृपया अपनी आईडी और रजिस्टर्ड मोबाइल नंबर या ईमेल दर्ज करें।');
       return;
     }
-    if (newPassword.trim().length < 4) {
+    setLoading(true);
+    setErrorMsg(null);
+    setResetSuccessMsg(null);
+    setResetInfoMsg(null);
+    try {
+      const data = await api.requestResetOtp(resetIdentifier.trim(), verifyPhone.trim());
+      setResetToken(data.resetToken);
+      setResetMaskedTarget(data.maskedTarget || 'verified');
+      setResetPreviewOtp(data.previewOtp || '');
+      setResetInfoMsg(data.message);
+      setResetStep('verify');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'OTP भेजने में समस्या आई। विवरण जांचें।');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetOtp.trim() || !/^\d{6}$/.test(resetOtp.trim())) {
+      setErrorMsg('कृपया 6-अंकों का सत्यापन OTP दर्ज करें।');
+      return;
+    }
+    if (!newPassword.trim() || newPassword.trim().length < 4) {
       setErrorMsg('नया पासवर्ड कम से कम 4 अक्षरों का होना चाहिए।');
       return;
     }
@@ -167,12 +202,20 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
     setErrorMsg(null);
     setResetSuccessMsg(null);
     try {
-      const data = await api.forgetPassword(resetIdentifier.trim(), verifyPhone.trim(), newPassword.trim());
+      const data = await api.verifyResetOtp({
+        resetToken,
+        identifier: resetIdentifier.trim(),
+        verifyPhone: verifyPhone.trim(),
+        otp: resetOtp.trim(),
+        newPassword: newPassword.trim(),
+      });
       setResetSuccessMsg(data.message || 'पासवर्ड सफलतापूर्वक बदल दिया गया है!');
       setIdentifier(data.userId);
       setPassword(newPassword.trim());
+      setResetPreviewOtp('');
+      setResetOtp('');
     } catch (err: any) {
-      setErrorMsg(err.message || 'पासवर्ड रीसेट असफल रहा। विवरण जांचें।');
+      setErrorMsg(err?.message || 'OTP सत्यापन असफल रहा। कृपया कोड जांचें।');
     } finally {
       setLoading(false);
     }
@@ -555,70 +598,135 @@ export const LoginPanel: React.FC<LoginPanelProps> = ({
           </div>
         )}
 
-        {/* MODE 3: FORGET PASSWORD */}
+        {/* MODE 3: FORGET PASSWORD (2-STEP OTP VERIFICATION) */}
         {mode === 'forget-password' && (
           <div className="space-y-4">
-            <form onSubmit={handleForgetPasswordSubmit} className="space-y-3.5">
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                  @Username, User ID, Gaming ID, or Mobile
-                </label>
-                <input
-                  type="text"
-                  placeholder="अपना @username, User ID या मोबाइल नंबर दर्ज करें"
-                  value={resetIdentifier}
-                  onChange={e => setResetIdentifier(e.target.value)}
-                  className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none"
-                  required
-                />
-              </div>
+            <div className="flex items-center justify-between text-[11px] font-bold bg-slate-100 rounded-xl px-3 py-2 text-slate-600">
+              <span className={resetStep === 'request' ? 'text-[#2874f0]' : 'text-[#388e3c]'}>
+                1. Verify Account
+              </span>
+              <span>→</span>
+              <span className={resetStep === 'verify' ? 'text-[#2874f0]' : 'text-slate-400'}>
+                2. OTP &amp; New Password
+              </span>
+            </div>
 
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                  Registered Mobile Number or Email (Verify)
-                </label>
-                <input
-                  type="text"
-                  placeholder="खाते से जुड़ा मोबाइल नंबर या ईमेल दर्ज करें"
-                  value={verifyPhone}
-                  onChange={e => setVerifyPhone(e.target.value)}
-                  className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
-                  New Password
-                </label>
-                <div className="relative">
+            {resetStep === 'request' ? (
+              <form onSubmit={handleRequestResetOtp} className="space-y-3.5">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    @Username, User ID, Gaming ID, or Mobile
+                  </label>
                   <input
-                    type={showNewPassword ? 'text' : 'password'}
-                    placeholder="नया पासवर्ड (कम से कम 4 अक्षर)"
-                    value={newPassword}
-                    onChange={e => setNewPassword(e.target.value)}
-                    className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl pl-3.5 pr-12 py-2.5 text-sm text-slate-900 outline-none"
+                    type="text"
+                    placeholder="अपना @username, User ID या मोबाइल नंबर दर्ज करें"
+                    value={resetIdentifier}
+                    onChange={e => setResetIdentifier(e.target.value)}
+                    className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none"
                     required
                   />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Registered Mobile Number or Email (Verify)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="खाते से जुड़ा मोबाइल नंबर या ईमेल दर्ज करें"
+                    value={verifyPhone}
+                    onChange={e => setVerifyPhone(e.target.value)}
+                    className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none"
+                    required
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="fk-btn-blue w-full min-h-[46px] py-2.5 rounded-xl text-sm disabled:opacity-50"
+                >
+                  {loading ? 'Sending OTP...' : 'Send 6-Digit Verification OTP'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleForgetPasswordSubmit} className="space-y-3.5">
+                {resetInfoMsg && (
+                  <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800 space-y-1">
+                    <p className="font-semibold">{resetInfoMsg}</p>
+                    {resetMaskedTarget && (
+                      <p className="text-[11px] text-blue-600">Target: {resetMaskedTarget}</p>
+                    )}
+                    {resetPreviewOtp && (
+                      <p className="text-xs font-mono font-black text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 inline-block mt-1">
+                        Verification OTP: {resetPreviewOtp}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    6-Digit OTP Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="6-अंक का OTP दर्ज करें"
+                    value={resetOtp}
+                    onChange={e => setResetOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl px-3.5 py-2.5 text-sm tracking-widest font-mono font-bold text-slate-900 outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showNewPassword ? 'text' : 'password'}
+                      placeholder="नया पासवर्ड (कम से कम 4 अक्षर)"
+                      value={newPassword}
+                      onChange={e => setNewPassword(e.target.value)}
+                      className="w-full min-h-[44px] bg-slate-50 border border-slate-300 focus:border-[#2874f0] focus:bg-white rounded-xl pl-3.5 pr-12 py-2.5 text-sm text-slate-900 outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword(prev => !prev)}
+                      aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowNewPassword(prev => !prev)}
-                    aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                    className="absolute right-0.5 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
+                    disabled={loading}
+                    onClick={() => {
+                      setResetStep('request');
+                      setErrorMsg(null);
+                    }}
+                    className="px-3 min-h-[46px] rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
-                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    Change / Resend
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="fk-btn-orange flex-1 min-h-[46px] py-2.5 rounded-xl text-sm disabled:opacity-50"
+                  >
+                    {loading ? 'Verifying OTP...' : 'Verify OTP & Reset Password'}
                   </button>
                 </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="fk-btn-orange w-full min-h-[46px] py-2.5 rounded-xl text-sm disabled:opacity-50"
-              >
-                {loading ? 'Updating Password...' : 'Reset Password'}
-              </button>
-            </form>
+              </form>
+            )}
 
             {resetSuccessMsg && (
               <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2.5">

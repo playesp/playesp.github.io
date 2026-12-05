@@ -17,9 +17,8 @@ export const Footer: React.FC<FooterProps> = ({
   onOpenAdminLogin,
   onOpenLegalModal,
 }) => {
-  const whatsappUrl = `https://api.whatsapp.com/send?phone=91${settings.whatsappNumber}&text=${encodeURIComponent(
-    'नमस्ते, मुझे EARNING SYSTEM PLATFORM (ESP) के बारे में जानकारी चाहिए।'
-  )}`;
+  const telegramUrl = settings.telegramLink || 'https://t.me/espplatform_official';
+  const telegramHandle = settings.telegramUsername || '@espplatform_official';
 
   return (
     <footer className="bg-[#172337] border-t border-[#2a384e] text-white text-xs w-full overflow-x-hidden pb-24">
@@ -90,16 +89,20 @@ export const Footer: React.FC<FooterProps> = ({
             <h4 className="text-[#878787] text-[11px] font-bold uppercase tracking-wider">HELP & SUPPORT</h4>
             <div className="space-y-2 text-xs text-slate-200">
               <div className="flex items-center gap-2">
-                <Mail className="w-4 h-4 text-[#2874f0] shrink-0" />
-                <a href={`mailto:${settings.supportEmail}`} className="hover:underline truncate">
-                  {settings.supportEmail}
+                <MessageCircle className="w-4 h-4 text-[#0088cc] shrink-0" />
+                <a href={telegramUrl} target="_blank" rel="noreferrer" className="hover:underline truncate">
+                  Telegram: {telegramHandle}
                 </a>
               </div>
               <div className="flex items-center gap-2">
-                <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                <a href={whatsappUrl} target="_blank" rel="noreferrer" className="hover:underline">
-                  WhatsApp: +91 {settings.whatsappNumber}
-                </a>
+                <Mail className="w-4 h-4 text-[#2874f0] shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => onSelectTab(currentUser ? 'dashboard' : 'home')}
+                  className="hover:underline text-left cursor-pointer"
+                >
+                  24x7 In-App Helpdesk Support
+                </button>
               </div>
               <div className="flex items-start gap-2 text-slate-400">
                 <MapPin className="w-4 h-4 shrink-0 mt-0.5" />
@@ -131,16 +134,10 @@ export const Footer: React.FC<FooterProps> = ({
           {/* VERIFIED PAYMENTS */}
           <div className="space-y-2.5 bg-[#1e2d45] p-4 rounded-sm border border-[#2d405e]">
             <h4 className="text-[#ffe500] text-[11px] font-bold uppercase tracking-wider">
-              VERIFIED DIRECT UPI
+              VERIFIED &amp; PROTECTED
             </h4>
-            <p className="text-xs text-slate-300">
-              Official Admin UPI ID:
-              <span className="block font-mono font-bold text-white select-all mt-1 tabular-nums">
-                {settings.adminUpiId}
-              </span>
-              <span className="text-[11px] text-slate-400 block mt-0.5">
-                Payee: {settings.adminPayeeName}
-              </span>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              सभी जॉइनिंग व निकासी भुगतान एन्क्रिप्टेड QR चेकआउट और 12-अंकीय UPI UTR सत्यापन प्रणाली द्वारा सुरक्षित हैं।
             </p>
             <p className="text-[11px] text-slate-300 leading-snug border-t border-[#2d405e] pt-2">
               Minimum withdrawal ₹{settings.minWithdrawal} · Instant verified Digital ID Card on registration.

@@ -115,6 +115,7 @@ import { GiftWallModal, type GiftWallEntry } from '../components/GiftWallModal.t
 import { VOICE_ROOM_TIERS, getVoiceRoomTierSpec, type VoiceRoomTierId } from '../config/espSocialCatalog.ts';
 import type { RoomAtmosphereEffect, RoomPacketDrop } from '../types/index.ts';
 import { sound8D } from '../services/sound8d.ts';
+import { useLiveLounge } from '../hooks/useLiveLounge.ts';
 
 interface GamingRoomViewProps {
   user: UserProfile;
@@ -391,6 +392,10 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     (user.roomAddress || user.personalRoomId || '10001').replace(/\D/g, '') || '10001';
 
   const [currentRoomId, setCurrentRoomId] = useState<string>(`room-personal-${user.userId}`);
+  const liveVoice = useLiveLounge({
+    user,
+    onSyncEconomy: (patch) => onUpdateUser({ ...user, ...patch }),
+  });
   const [activeRoomDetail, setActiveRoomDetail] = useState<CustomVoiceRoom | null>(null);
   const [activeRoomTitle, setActiveRoomTitle] = useState<string>(`${user.fullName}'s Voice Room`);
   const [activeRoomTopic, setActiveRoomTopic] = useState<string>('Welcome to my personal voice stage! Join, chat & play.');
@@ -581,6 +586,12 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
   const [userRecharges, setUserRecharges] = useState<CoinRechargeRequest[]>([]);
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [previewRechargeShot, setPreviewRechargeShot] = useState<string | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<{
+    automatedEnabled: boolean;
+    keyId: string;
+    provider: string;
+  }>({ automatedEnabled: false, keyId: '', provider: 'razorpay' });
+  const [isGatewayPaying, setIsGatewayPaying] = useState(false);
 
   // Web Audio Synthesizer for rich audio feedback
   const playSynthesizedChime = (type: 'win' | 'gift' | 'click' | 'applause') => {
@@ -786,22 +797,58 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     return () => clearInterval(timer);
   }, [user.userId, currentRoomId, roomsSearchQuery]);
 
-  // Real microphone level drives current user speaking ring (no fake Math.random speaking simulations)
+  // Sync real WebRTC Voice Room channel when viewing Voice Room tab
   useEffect(() => {
+    if (activeTab === 'voice_room' && currentRoomId) {
+      liveVoice.enterVoiceRoomChannel(currentRoomId);
+      return () => {
+        liveVoice.leaveVoiceRoomChannel();
+      };
+    }
+    if (liveVoice.inVoice) {
+      liveVoice.disableVoice();
+    }
+    return undefined;
+  }, [activeTab, currentRoomId, liveVoice.enterVoiceRoomChannel, liveVoice.leaveVoiceRoomChannel]);
+
+  // Real microphone level + WebRTC remote peer speaking states drive speaking rings
+  useEffect(() => {
+    const peerSpeakingMap = new Map(
+      liveVoice.voicePeers.map(p => [p.userId.toLowerCase(), p])
+    );
+    const effectiveSelfSpeaking = liveVoice.inVoice ? liveVoice.isSpeakingSelf : micLevel > 15;
     setSeats(prev =>
       prev.map((s, idx) => {
-        if (s.userId && !s.isMuted && mySeatIndex === idx) {
-          return { ...s, isSpeaking: micLevel > 15 };
+        if (!s.userId) return s.isSpeaking ? { ...s, isSpeaking: false } : s;
+        if (mySeatIndex === idx || s.userId.toLowerCase() === user.userId.toLowerCase()) {
+          const muted = liveVoice.inVoice ? liveVoice.isMicMuted : s.isMuted;
+          return { ...s, isSpeaking: !muted && effectiveSelfSpeaking };
+        }
+        const remotePeer = peerSpeakingMap.get(s.userId.toLowerCase());
+        if (remotePeer) {
+          return { ...s, isSpeaking: Boolean(remotePeer.isSpeaking && !remotePeer.isMuted) };
         }
         return s.isSpeaking ? { ...s, isSpeaking: false } : s;
       })
     );
+    const hostPeer = peerSpeakingMap.get(activeRoomHostId.toLowerCase());
     if (activeRoomHostId === user.userId) {
-      setHostSpeaking(micLevel > 15);
+      setHostSpeaking(effectiveSelfSpeaking);
+    } else if (hostPeer) {
+      setHostSpeaking(Boolean(hostPeer.isSpeaking && !hostPeer.isMuted));
     } else {
       setHostSpeaking(false);
     }
-  }, [mySeatIndex, micLevel, activeRoomHostId, user.userId]);
+  }, [
+    mySeatIndex,
+    micLevel,
+    activeRoomHostId,
+    user.userId,
+    liveVoice.inVoice,
+    liveVoice.isMicMuted,
+    liveVoice.isSpeakingSelf,
+    liveVoice.voicePeers,
+  ]);
 
   // ==============================================================
   // REAL PHYSICAL MICROPHONE HARDWARE INTEGRATION
@@ -865,13 +912,16 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     }
   };
 
-  // Toggle Physical Mic Mute
+  // Toggle Physical Mic Mute (Local + WebRTC Live Stream)
   const handleTogglePhysicalMute = () => {
     if (micStreamRef.current) {
       const tracks = micStreamRef.current.getAudioTracks();
       tracks.forEach(t => {
         t.enabled = !isMicMuted ? false : true;
       });
+    }
+    if (liveVoice.inVoice) {
+      liveVoice.toggleMicMute();
     }
     setIsMicMuted(prev => !prev);
   };
@@ -1178,7 +1228,6 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
       if (res.user) onUpdateUser(res.user);
       if (res.roomPayload) applyVoiceRoomPayload(res.roomPayload);
       sound8D.playGiftSound(packetType === 'blue' ? 'blue_packet' : 'red_packet', 2);
-      confetti({ particleCount: 110, spread: 90 });
       showToast(res.message || '🧧 पैकेट बारिश शुरू हो गई!', 'success');
     } catch (err: any) {
       showToast(err?.message || 'पैकेट बारिश में त्रुटि', 'error');
@@ -1195,7 +1244,6 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
       if (res.user) onUpdateUser(res.user);
       if (res.roomPayload) applyVoiceRoomPayload(res.roomPayload);
       sound8D.playGiftSound(packet.packetType === 'blue' ? 'blue_packet' : 'red_packet', 3);
-      confetti({ particleCount: 80, spread: 70 });
       showToast(res.message || `🎉 +${res.coinsWon} Coins मिले!`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'पैकेट लूटने में त्रुटि', 'error');
@@ -1248,25 +1296,24 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
       onUpdateUser({
         ...user,
         coins: updatedCoins,
-        charms: (user.charms || 0) + Math.round(totalCharmsAwarded * 0.2),
+        charms: res?.charms ?? (user.charms || 0) + Math.round(totalCharmsAwarded * 0.2),
       });
       if (res?.roomPayload) {
         applyVoiceRoomPayload(res.roomPayload);
-      }
-      if (settingsUsed.soundEnabled) {
-        sound8D.playGiftSound(gift.id || gift.animationType, newCombo);
       }
       setActiveGiftAnimation({
         id: `appgift-${Date.now()}`,
         senderName: user.fullName,
         senderAvatar: user.avatar,
         recipientName: target,
+        giftId: gift.id || gift.animationType,
         giftIcon: gift.icon,
         giftName: gift.name,
         quantity: count,
         coinCost: cost,
         comboCount: newCombo,
         contextLabel: `Voice Room #${activeRoomAddress}`,
+        soundEnabled: settingsUsed.soundEnabled,
       });
 
       const comboText = newCombo >= 2 ? `🔥 [COMBO x${newCombo}! ${multiplier}x] (+${bonusCharms} Bonus!)` : '';
@@ -1627,8 +1674,12 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         if (res.chatMessages) {
           setRoomChatMessages(res.chatMessages);
         }
-        // Auto-prompt to enable microphone if not yet enabled
-        if (micPermission !== 'granted') {
+        // Start real live multi-user WebRTC bidirectional audio for this Voice Room
+        const voiceOk = await liveVoice.enableVoice({
+          scope: 'voice_room',
+          channelId: currentRoomId,
+        });
+        if (!voiceOk && micPermission !== 'granted') {
           enableMicrophone();
         }
       } else if (res && !res.success) {
@@ -1644,6 +1695,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
   const handleLeaveSeat = async () => {
     if (mySeatIndex === null) return;
     playSynthesizedChime('click');
+    liveVoice.disableVoice();
     try {
       const res = await api.leaveVoiceSeat(user.userId, currentRoomId);
       if (res && res.success && res.seats) {
@@ -1727,36 +1779,37 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         selectedGift.icon,
         giftTargetUserId,
         1,
-        { context: 'voice_room', roomId: currentRoomId }
+        { context: 'voice_room', roomId: currentRoomId, comboStreak: newCombo }
       );
-
-      playSynthesizedChime(newCombo >= 2 ? 'win' : 'gift');
 
       if (res?.roomPayload) {
         applyVoiceRoomPayload(res.roomPayload);
       }
 
-      // Trigger full visual animation
+      // Trigger flying gift animation + synced sound effect
       setActiveGiftAnimation({
         id: `gift-${Date.now()}`,
         senderName: user.fullName,
         senderAvatar: user.avatar,
         recipientName: finalTarget,
+        giftId: selectedGift.id,
         giftIcon: selectedGift.icon,
         giftName: selectedGift.name,
         quantity: 1,
         coinCost: selectedGift.coinCost,
+        comboCount: newCombo,
         contextLabel: `Voice Room #${activeRoomAddress}`,
+        soundEnabled: comboSettings.soundEnabled,
       });
 
       const comboText = newCombo >= 2 ? `🔥 [COMBO x${newCombo}! ${multiplier}x] (+${bonusCharms} BONUS CHARMS!)` : '';
       setGiftAnnouncement(`🎁 [LIVE GIFTING] ${user.fullName} ने ${finalTarget} को ${selectedGift.name} (${selectedGift.icon}) भेंट किया! (+${totalCharmsAwarded} Charms ✨) ${comboText}`);
 
-      // Update user coins and charms with combo bonus
+      // Update user coins and charms from server authority
       onUpdateUser({
         ...user,
-        coins: res.coins,
-        charms: (user.charms || 0) + totalCharmsAwarded,
+        coins: res?.coins ?? Math.max(0, (user.coins || 0) - selectedGift.coinCost),
+        charms: res?.charms ?? (user.charms || 0) + Math.round(totalCharmsAwarded * 0.2),
       });
 
       // Add to room chat if server didn't already append
@@ -1965,6 +2018,101 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (activeTab !== 'recharge_convert') return;
+    let active = true;
+    api.getPaymentGatewayStatus().then((st) => {
+      if (active) {
+        setGatewayStatus({
+          automatedEnabled: st.automatedEnabled,
+          keyId: st.keyId,
+          provider: st.provider,
+        });
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [activeTab]);
+
+  const handleAutomatedUpiPay = async () => {
+    setRechargeError(null);
+    setRechargeSuccess(null);
+    setIsGatewayPaying(true);
+    try {
+      const orderRes = await api.createAutomatedPaymentOrder(user.userId, selectedPack.id, 'coin_recharge');
+      if (!orderRes?.success || !orderRes?.order?.id) {
+        setRechargeError(orderRes?.message || 'ऑटोमेटेड UPI गेटवे उपलब्ध नहीं है — कृपया नीचे QR/UTR उपयोग करें।');
+        setIsGatewayPaying(false);
+        return;
+      }
+
+      if (!(window as any).Razorpay) {
+        await new Promise<void>((resolve, reject) => {
+          const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]') as HTMLScriptElement | null;
+          if (existing) {
+            existing.addEventListener('load', () => resolve());
+            existing.addEventListener('error', () => reject(new Error('Checkout SDK failed to load')));
+            return;
+          }
+          const script = document.createElement('script');
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          script.async = true;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error('Checkout SDK failed to load'));
+          document.body.appendChild(script);
+        });
+      }
+
+      const RazorpayCtor = (window as any).Razorpay;
+      if (!RazorpayCtor) {
+        throw new Error('पेमेंट चेकआउट लोड नहीं हो सका। कृपया मैन्युअल QR/UTR का उपयोग करें।');
+      }
+
+      const rzp = new RazorpayCtor({
+        key: orderRes.keyId,
+        amount: orderRes.order.amount,
+        currency: orderRes.order.currency || 'INR',
+        name: 'ESP PLAY Coins',
+        description: `${selectedPack.coins + selectedPack.bonus} Coins Pack`,
+        order_id: orderRes.order.id,
+        prefill: {
+          name: user.fullName,
+        },
+        theme: { color: '#2874f0' },
+        handler: async (resp: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+          try {
+            const verified = await api.verifyAutomatedPaymentOrder({
+              userId: user.userId,
+              razorpay_order_id: resp.razorpay_order_id,
+              razorpay_payment_id: resp.razorpay_payment_id,
+              razorpay_signature: resp.razorpay_signature,
+            });
+            if (verified?.user) {
+              onUpdateUser(verified.user);
+            }
+            setRechargeSuccess(
+              verified?.message || `🎉 +${selectedPack.coins + selectedPack.bonus} कॉइन्स तुरंत क्रेडिट हो गए!`
+            );
+            playSynthesizedChime('win');
+            loadUserRecharges();
+          } catch (verifyErr: any) {
+            setRechargeError(verifyErr?.message || 'भुगतान सत्यापन में समस्या आई।');
+          } finally {
+            setIsGatewayPaying(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setIsGatewayPaying(false);
+          },
+        },
+      });
+      rzp.open();
+    } catch (err: any) {
+      setRechargeError(err?.message || 'ऑटोमेटेड भुगतान प्रारंभ नहीं हो सका। कृपया नीचे QR/UTR उपयोग करें।');
+      setIsGatewayPaying(false);
+    }
+  };
+
   // Avatar & Status Frame Customizer Save Handler
   const handleSaveAvatarCustomization = (
     avatarUrl: string, 
@@ -2042,33 +2190,12 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
     >
       
       {/* ============================================================== */}
-      {/* 1. FULL-SCREEN SPECTACULAR LIVE GIFTING VISUAL EFFECTS         */}
+      {/* 1. FLYING GIFT & SOUND EFFECT OVERLAY                          */}
       {/* ============================================================== */}
       <GiftAnimationOverlay
         animation={activeGiftAnimation}
         onComplete={() => setActiveGiftAnimation(null)}
       />
-
-      {/* Floating Dynamic Gift Combo Badge & Multiplier Overlay */}
-      {giftComboBanner && (
-        <div className="fixed top-24 left-1/2 transform -translate-x-1/2 z-[60] pointer-events-none animate-bounce">
-          <div className="relative px-6 py-3 rounded-2xl bg-gradient-to-r from-amber-500 via-rose-500 to-purple-600 border-2 border-yellow-300 shadow-[0_0_40px_rgba(245,158,11,0.85)] text-center">
-            <div className="flex items-center justify-center space-x-2">
-              <span className="text-2xl animate-spin">🔥</span>
-              <span className="text-xl sm:text-2xl font-black text-white tracking-widest uppercase drop-shadow-md">
-                GIFT COMBO x{giftComboBanner.combo}!
-              </span>
-              <span className="text-2xl animate-spin">🔥</span>
-            </div>
-            <p className="text-xs sm:text-sm font-extrabold text-yellow-200 mt-0.5">
-              +{giftComboBanner.bonusCharms} BONUS CHARM POINTS ({giftComboBanner.multiplier}x Multiplier!)
-            </p>
-            <div className="mt-1 text-[11px] font-mono font-bold text-white/90">
-              Total Charms Awarded: +{giftComboBanner.totalCharmsEarned} ✨
-            </div>
-          </div>
-        </div>
-      )}
 
       {giftCashbackBanner && (
         <div className="fixed top-44 left-1/2 transform -translate-x-1/2 z-[62] pointer-events-none animate-fadeIn">
@@ -2506,7 +2633,109 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
         {activeTab === 'voice_room' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 animate-fadeIn">
             {/* Left 2 Cols: ESP PLAY Personal Fixed Voice Stage Canvas */}
-            <div className="lg:col-span-2 space-y-4">
+            <div className="lg:col-span-2 space-y-3">
+              {/* Live Real-Time WebRTC Multi-User Voice Call Bar */}
+              <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-500/35 rounded-xl px-3.5 py-2.5 text-white shadow-sm flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      liveVoice.connected
+                        ? 'bg-emerald-400 animate-pulse'
+                        : 'bg-amber-400 animate-pulse'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-black tracking-wide truncate">
+                      {liveVoice.connected ? '🎙️ Live WebRTC Room Audio' : '⏳ Connecting Voice Room...'}
+                    </p>
+                    <p className="text-[10px] text-indigo-200 truncate">
+                      {liveVoice.voicePeers.length} live on mic • {liveVoice.connectedVoicePeerIds.length} audio stream(s)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (liveVoice.inVoice) {
+                        liveVoice.disableVoice();
+                      } else {
+                        liveVoice.enableVoice({ scope: 'voice_room', channelId: currentRoomId });
+                      }
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                      liveVoice.inVoice
+                        ? 'bg-rose-500/90 hover:bg-rose-600 text-white'
+                        : 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                    }`}
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>{liveVoice.inVoice ? 'Leave Audio' : 'Join Live Audio'}</span>
+                  </button>
+
+                  {liveVoice.inVoice && (
+                    <button
+                      type="button"
+                      onClick={handleTogglePhysicalMute}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                        liveVoice.isMicMuted
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-white/15 hover:bg-white/25 text-white'
+                      }`}
+                    >
+                      {liveVoice.isMicMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                      <span>{liveVoice.isMicMuted ? 'Mic Muted' : 'Mic On'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={liveVoice.toggleSpeakerMute}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                      liveVoice.speakerMuted
+                        ? 'bg-red-500/80 text-white'
+                        : 'bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                  >
+                    {liveVoice.speakerMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                    <span>{liveVoice.speakerMuted ? 'Speaker Off' : 'Speaker On'}</span>
+                  </button>
+                </div>
+
+                {liveVoice.voicePeers.length > 0 && (
+                  <div className="w-full pt-1.5 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-indigo-300">Active Speakers:</span>
+                    {liveVoice.voicePeers.map((peer) => {
+                      const peerMutedByMe = Boolean(liveVoice.mutedPeerIds[peer.userId]);
+                      return (
+                        <button
+                          key={peer.userId}
+                          type="button"
+                          onClick={() => liveVoice.togglePeerMute(peer.userId)}
+                          title={peerMutedByMe ? 'Unmute this speaker' : 'Mute this speaker for me'}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 border cursor-pointer transition ${
+                            peerMutedByMe
+                              ? 'bg-rose-950/70 border-rose-400/40 text-rose-200 line-through'
+                              : peer.isSpeaking
+                              ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                              : 'bg-white/10 border-white/15 text-slate-200'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              peer.isSpeaking && !peer.isMuted ? 'bg-emerald-400 animate-ping' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span>{peer.fullName.split(' ')[0]}</span>
+                          {peerMutedByMe || peer.isMuted ? <MicOff className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="relative">
                 <VoiceRoomStageCanvas
                   currentUser={user}
@@ -2528,9 +2757,9 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     mySeatIndex !== null ||
                     Boolean(activeRoomDetail?.audience?.includes(user.userId))
                   }
-                  micPermission={micPermission}
-                  micLevel={micLevel}
-                  isMicMuted={isMicMuted}
+                  micPermission={liveVoice.inVoice ? liveVoice.micPermission : micPermission}
+                  micLevel={liveVoice.inVoice ? liveVoice.micLevel : micLevel}
+                  isMicMuted={liveVoice.inVoice ? liveVoice.isMicMuted : isMicMuted}
                   isRecordingVoice={isRecordingVoice}
                   recordDuration={recordDuration}
                   autoPlayAudio={autoPlayAudio}
@@ -2585,7 +2814,9 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     })
                   }
                   onToggleAutoPlayAudio={() => setAutoPlayAudio((p) => !p)}
-                  onEnableMic={enableMicrophone}
+                  onEnableMic={() => {
+                    liveVoice.enableVoice({ scope: 'voice_room', channelId: currentRoomId });
+                  }}
                   onTogglePhysicalMute={handleTogglePhysicalMute}
                   onStartWalkieTalkie={startWalkieTalkie}
                   onStopWalkieTalkie={stopWalkieTalkie}
@@ -3094,6 +3325,46 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     ))}
                   </div>
 
+                  {/* Automated Gateway Pay vs Manual UTR Status */}
+                  {gatewayStatus.automatedEnabled ? (
+                    <div className="mt-4 bg-emerald-50 border border-emerald-200 rounded-md p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-emerald-800 flex items-center gap-1.5">
+                          <Zap className="w-4 h-4 text-emerald-600" />
+                          <span>ऑटोमेटेड UPI गेटवे सक्रिय (Instant Coins)</span>
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                          Auto-Credit
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAutomatedUpiPay}
+                        disabled={isGatewayPaying}
+                        className="w-full py-2.5 px-4 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-60 transition"
+                      >
+                        <Zap className="w-4 h-4" />
+                        <span>
+                          {isGatewayPaying
+                            ? 'पेमेंट चेकआउट खुल रहा है...'
+                            : `⚡ Instant Automated UPI Pay — ₹${selectedPack.amount} (+${selectedPack.coins + selectedPack.bonus} Coins)`}
+                        </span>
+                      </button>
+                      <p className="text-[10px] text-emerald-700">
+                        भुगतान पूरा होते ही कॉइन्स तुरंत जुड़ जाएंगे (या आप नीचे QR व UTR से भी सबमिट कर सकते हैं)।
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mt-3 px-3 py-2 rounded-md bg-blue-50/70 border border-blue-200 flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-[#2874f0]">
+                        ✓ Manual UTR Verification Active
+                      </span>
+                      <span className="text-[10px] text-slate-600">
+                        QR स्कैन + 12-अंक UTR + स्क्रीनशॉट
+                      </span>
+                    </div>
+                  )}
+
                   {/* Real UPI QR & Payment Info */}
                   <div className="mt-4 bg-[#f9fafb] p-3.5 rounded-md border border-slate-200 space-y-3">
                     <div className="flex items-center justify-between text-xs">
@@ -3104,48 +3375,56 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     </div>
 
                     <div className="flex flex-col sm:flex-row items-center gap-3 pt-2 border-t border-slate-200">
-                      <div className="p-2 bg-white rounded-md border border-slate-200 shadow-xs shrink-0">
-                        <img
-                          src={`https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(
-                            `upi://pay?pa=${settings?.adminUpiId || '8877490845@SPICEPAY'}&pn=${encodeURIComponent(
-                              settings?.adminPayeeName || 'VIKAS KUMAR'
-                            )}&am=${selectedPack.amount}&cu=INR&tn=ESP_COIN_${user.userId}`
-                          )}`}
-                          alt="UPI QR Code"
-                          className="w-24 h-24 object-contain"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5 flex-1 w-full text-xs">
-                        <div>
-                          <span className="text-[10px] text-[#878787] uppercase font-semibold block">Official UPI ID:</span>
-                          <div className="flex items-center space-x-1.5 mt-0.5">
-                            <span className="font-mono font-bold text-[#2874f0] bg-white px-2 py-1 rounded-sm border border-slate-300 text-xs">
-                              {settings?.adminUpiId || '8877490845@SPICEPAY'}
-                            </span>
-                            <button
-                              onClick={() => {
-                                navigator.clipboard.writeText(settings?.adminUpiId || '8877490845@SPICEPAY');
-                                setCopiedUpi(true);
-                                setTimeout(() => setCopiedUpi(false), 2000);
-                              }}
-                              className="p-1.5 rounded-sm bg-white hover:bg-slate-100 text-[#212121] border border-slate-300 text-[10px] flex items-center space-x-1 cursor-pointer"
-                              title="कॉपी करें"
-                            >
-                              {copiedUpi ? <Check className="w-3.5 h-3.5 text-[#388e3c]" /> : <Copy className="w-3.5 h-3.5" />}
-                            </button>
+                      {settings?.adminUpiId ? (
+                        <>
+                          <div className="p-2 bg-white rounded-md border border-slate-200 shadow-xs shrink-0">
+                            <img
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(
+                                `upi://pay?pa=${settings.adminUpiId}&pn=${encodeURIComponent(
+                                  settings?.adminPayeeName || 'ESP PLATFORM'
+                                )}&am=${selectedPack.amount}&cu=INR&tn=ESP_COIN_${user.userId}`
+                              )}`}
+                              alt="UPI QR Code"
+                              className="w-24 h-24 object-contain"
+                            />
                           </div>
-                        </div>
 
-                        <div>
-                          <span className="text-[10px] text-[#878787] uppercase font-semibold block">Payee Name:</span>
-                          <span className="font-bold text-[#212121] text-xs">{settings?.adminPayeeName || 'VIKAS KUMAR'}</span>
-                        </div>
+                          <div className="space-y-1.5 flex-1 w-full text-xs">
+                            <div>
+                              <span className="text-[10px] text-[#878787] uppercase font-semibold block">Official UPI ID:</span>
+                              <div className="flex items-center space-x-1.5 mt-0.5">
+                                <span className="font-mono font-bold text-[#2874f0] bg-white px-2 py-1 rounded-sm border border-slate-300 text-xs">
+                                  {settings.adminUpiId}
+                                </span>
+                                <button
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(settings.adminUpiId || '');
+                                    setCopiedUpi(true);
+                                    setTimeout(() => setCopiedUpi(false), 2000);
+                                  }}
+                                  className="p-1.5 rounded-sm bg-white hover:bg-slate-100 text-[#212121] border border-slate-300 text-[10px] flex items-center space-x-1 cursor-pointer"
+                                  title="कॉपी करें"
+                                >
+                                  {copiedUpi ? <Check className="w-3.5 h-3.5 text-[#388e3c]" /> : <Copy className="w-3.5 h-3.5" />}
+                                </button>
+                              </div>
+                            </div>
 
-                        <p className="text-[10px] text-[#878787] leading-tight">
-                          💡 Google Pay, PhonePe, Paytm या SpicePay से QR स्कैन करके ₹{selectedPack.amount} का भुगतान करें।
+                            <div>
+                              <span className="text-[10px] text-[#878787] uppercase font-semibold block">Payee Name:</span>
+                              <span className="font-bold text-[#212121] text-xs">{settings?.adminPayeeName || 'ESP PLATFORM'}</span>
+                            </div>
+
+                            <p className="text-[10px] text-[#878787] leading-tight">
+                              💡 Google Pay, PhonePe या Paytm से QR स्कैन करके ₹{selectedPack.amount} का भुगतान करें।
+                            </p>
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-xs text-slate-600 py-2">
+                          ऑनलाइन UPI भुगतान विवरण सर्वर से लोड हो रहा है या एडमिन द्वारा शीघ्र अपडेट किया जाएगा।
                         </p>
-                      </div>
+                      )}
                     </div>
                   </div>
 
@@ -3789,6 +4068,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     onClick={() => {
                       setShowGiftModal(true);
                       setGiftTarget(voiceRoomHost.userName);
+                      setGiftTargetUserId(voiceRoomHost.userId);
                       setShowAudienceModal(false);
                     }}
                     className="bg-[#fb641b] hover:bg-[#e8550f] text-white px-2.5 py-1 text-[10px] font-bold rounded-sm flex items-center space-x-1 cursor-pointer"
@@ -3893,6 +4173,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                           onClick={() => {
                             setShowGiftModal(true);
                             setGiftTarget(mbr.fullName);
+                            setGiftTargetUserId(mbr.userId);
                             setShowAudienceModal(false);
                           }}
                           className="bg-[#fb641b] hover:bg-[#e8550f] text-white px-2.5 py-1 text-[10px] font-bold rounded-sm flex items-center space-x-1 cursor-pointer"
@@ -3923,7 +4204,7 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                     ESP Luxury Gift Shop
                   </h3>
                   <p className="text-[10px] text-blue-100">
-                    Send Animated Gifts with Full-Screen Live Celebration Effects
+                    Send Flying Gifts with Real Sound Effects
                   </p>
                 </div>
               </div>
@@ -3945,7 +4226,39 @@ export const GamingRoomView: React.FC<GamingRoomViewProps> = ({
                   type="text"
                   value={giftTarget}
                   onChange={e => {
-                    setGiftTarget(e.target.value);
+                    const val = e.target.value;
+                    setGiftTarget(val);
+                    const clean = val.trim().replace(/^@+/, '').toLowerCase();
+                    if (!clean || clean.includes('entire room') || clean.includes('stage')) {
+                      setGiftTargetUserId(undefined);
+                      return;
+                    }
+                    const matchedSeat = seats.find(
+                      s =>
+                        s.userId?.toLowerCase() === clean ||
+                        String(s.userName || '').trim().toLowerCase() === clean
+                    );
+                    if (matchedSeat?.userId) {
+                      setGiftTargetUserId(matchedSeat.userId);
+                      return;
+                    }
+                    const matchedPlayer = realPlayers.find(
+                      p =>
+                        p.userId.toLowerCase() === clean ||
+                        String(p.houseName || '').trim().toLowerCase() === clean ||
+                        String(p.fullName || '').trim().toLowerCase() === clean
+                    );
+                    if (matchedPlayer) {
+                      setGiftTargetUserId(matchedPlayer.userId);
+                      return;
+                    }
+                    if (
+                      voiceRoomHost.userId.toLowerCase() === clean ||
+                      voiceRoomHost.userName.trim().toLowerCase() === clean
+                    ) {
+                      setGiftTargetUserId(voiceRoomHost.userId);
+                      return;
+                    }
                     setGiftTargetUserId(undefined);
                   }}
                   className="w-full bg-white border border-slate-300 focus:border-[#2874f0] rounded-sm px-3 py-2 text-xs text-[#212121] outline-none"

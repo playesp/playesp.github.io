@@ -89,11 +89,6 @@ function hashStaticSecret(secret: string): string {
   return `$static$${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-function sanitizeStaticUser(user: UserProfile): UserProfile {
-  const { password: _pw, terminatedTokens: _tt, ...safe } = user as any;
-  return safe as UserProfile;
-}
-
 const MAX_STATIC_DEVICES = 4;
 
 interface StaticDb {
@@ -298,13 +293,13 @@ const DEFAULT_SERVICES: ServiceItem[] = [
 const DEFAULT_SETTINGS: PlatformSettings = {
   ownerName: 'SANTOSH KUMAR',
   ownerSponsorId: 'EMO-MOM-MMO',
-  adminUpiId: '8877490845@SPICEPAY',
-  adminPayeeName: 'VIKAS KUMAR',
+  adminUpiId: '',
+  adminPayeeName: 'ESP PLATFORM',
   adminQrCodeUrl: '',
   contactAddress: 'ESP Corporate Office, Near City Center, Bihar, India (Operating Pan-India - PIN: 800001)',
-  supportPhone: '+91 8877490845',
-  supportEmail: 'ioisplatform@gmail.com',
-  whatsappNumber: '8877490845',
+  supportPhone: '',
+  supportEmail: '',
+  whatsappNumber: '',
   telegramUsername: '@espplatform_official',
   telegramLink: 'https://t.me/espplatform_official',
   minWithdrawal: 50,
@@ -934,6 +929,7 @@ function buildStaticGiftLedger(db: StaticDb, user?: UserProfile, fallbackId?: st
         charmValue,
         unitCoinCost: g.unitCoinCost ?? Math.max(1, Math.round(coinCost / qty)),
         cashbackCoins: Math.max(0, Math.round(Number(g.cashbackCoins) || 0)),
+        recipientCoinsReturn: Math.max(0, Math.round(Number(g.recipientCoinsReturn) || 0)),
         coinsSpent: coinCost,
         charmsEarned: charmValue,
         ledgerVerified: g.ledgerVerified ?? true,
@@ -956,6 +952,8 @@ function buildStaticGiftLedger(db: StaticDb, user?: UserProfile, fallbackId?: st
     all,
     totalSentCoins: sentFull.reduce((s, x) => s + (x.coinCost || 0), 0),
     totalReceivedCharms: recvFull.reduce((s, x) => s + (x.charmValue || 0), 0),
+    totalReceivedCoinsReturn: recvFull.reduce((s, x) => s + (x.recipientCoinsReturn || 0), 0),
+    totalReceivedGiftItems: recvFull.reduce((s, x) => s + Math.max(1, Number(x.quantity) || 1), 0),
     totalSentCount: sentFull.length,
     totalReceivedCount: recvFull.length,
     totalCashbackCoins: sentFull.reduce((s, x) => s + (x.cashbackCoins || 0), 0),
@@ -1085,17 +1083,85 @@ function buildStaticGamingSummary(user: UserProfile, playHistory: GamePlayRecord
   };
 }
 
+function sanitizeStaticUser(u: UserProfile, sessionToken?: string): UserProfile {
+  const {
+    password: _pw,
+    passwordHash: _pwh,
+    terminatedTokens: _rev,
+    initialFormData: _init,
+    ...rest
+  } = u as any;
+  const activeSessions = Array.isArray(u.activeSessions)
+    ? u.activeSessions.map(s => ({
+        ...s,
+        token: sessionToken && s.token === sessionToken ? s.token : '',
+        isCurrent: Boolean(sessionToken && s.token === sessionToken),
+      }))
+    : [];
+  return {
+    ...(rest as UserProfile),
+    maxDevices: MAX_STATIC_DEVICES,
+    activeSessions,
+  };
+}
+
+function buildStaticPublicPlayerSnapshot(u: UserProfile) {
+  return {
+    id: u.id,
+    userId: u.userId,
+    gamingId: u.gamingId || `GAME-${u.userId}`,
+    username: u.username || '',
+    fullName: u.fullName,
+    chosenServiceName: u.chosenServiceName || u.chosenServiceCode,
+    chosenServiceCode: u.chosenServiceCode,
+    joiningDate: u.joiningDate,
+    status: u.status,
+    accountType: u.accountType || 'business',
+    coins: u.coins || 0,
+    charms: u.charms || 0,
+    gameLevel: u.gameLevel || 1,
+    gameXp: u.gameXp || 0,
+    vipTier: u.vipTier || 'none',
+    vipTitle: u.vipTitle || '',
+    frameType: u.frameType || 'standard',
+    unlockedFrames: u.unlockedFrames || ['standard'],
+    roomAddress: u.roomAddress || '',
+    personalRoomId: u.personalRoomId || u.roomAddress || '',
+    isVipRoom: Boolean(u.isVipRoom),
+    vipRoomLabel: u.vipRoomLabel || '',
+    houseName: u.houseName || `${u.fullName} Gaming House`,
+    clanName: u.clanName || 'Royal Warriors ESP',
+    clanRole: u.clanRole || 'Member',
+    loginStreak: u.loginStreak || 0,
+    avatar: u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${u.userId}`,
+    coverPhoto: u.coverPhoto || '',
+    bio: u.bio || '',
+    gender: u.gender || 'male',
+    location: u.location || 'India',
+    friendsCount: (u.friendsList || []).length,
+    isOnline: Boolean(u.isOnline),
+    liveMood: u.liveMood || undefined,
+    activeRelationships: (u.activeRelationships || []).filter(b => b.status === 'accepted'),
+    ownedRelationshipTokens: u.ownedRelationshipTokens || [],
+    familyId: u.familyId || '',
+    familyRole: u.familyRole || 'Member',
+    familyCoinsContributed: u.familyCoinsContributed || 0,
+    receivedGifts: u.receivedGifts || {},
+    role: u.role,
+  };
+}
+
 function createInitialStaticDb(): StaticDb {
   const adminUser: UserProfile = normalizeStaticUser({
     id: 'usr-admin',
     userId: 'EMO-MOM-MMO',
-    gamingId: 'GAME-887749',
+    gamingId: 'GAME-FOUNDER',
     fullName: 'SANTOSH KUMAR',
-    phone: '8877490845',
-    email: 'ioisplatform@gmail.com',
+    phone: '0000000000',
+    email: 'founder@esp.local',
     fullAddress: 'ESP Headquarters, Bihar, India',
-    paymentAddress: '8877490845@SPICEPAY',
-    payoutUpiId: '8877490845@SPICEPAY',
+    paymentAddress: '',
+    payoutUpiId: '',
     password: '',
     sponsorId: 'FOUNDER',
     sponsorName: 'ESP SYSTEM FOUNDER',
@@ -1165,7 +1231,7 @@ function createInitialStaticDb(): StaticDb {
       { id: 'room-global', name: 'ESP National Community Club', hindiName: 'राष्ट्रीय कम्युनिटी क्लब (सभी सदस्य)', description: 'All ESP verified members official chatting hub.', category: 'community', membersCount: 1, lastMessage: 'Welcome to ESP Club!', lastMessageTime: 'Live' },
       { id: 'room-services', name: '10 Services Earning Discussion', hindiName: '10 सर्विसेज पर चर्चा व रणनीति', description: 'Master all 10 earning services.', category: 'service', membersCount: 1, lastMessage: 'NWI 3-Level real team passive income live!', lastMessageTime: 'Live' },
       { id: 'room-referrals', name: 'Referral & Team Builders Club', hindiName: 'रेफरल & डाउनलाइन टीम बिल्डर्स', description: 'Connect with other members and build real teams.', category: 'group', membersCount: 1, lastMessage: 'Joined with ₹10!', lastMessageTime: 'Live' },
-      { id: 'room-support', name: 'Founder & Admin 24x7 Helpdesk', hindiName: 'फाउंडर मार्गदर्शन एवं हेल्पलाइन', description: 'Official WhatsApp +91 8877490845 support channel.', category: 'help', membersCount: 1, lastMessage: 'Digital ID cards ready.', lastMessageTime: 'Live' },
+      { id: 'room-support', name: 'Founder & Admin 24x7 Helpdesk', hindiName: 'फाउंडर मार्गदर्शन एवं हेल्पलाइन', description: 'Official ESP 24x7 Support & Verification Helpdesk channel.', category: 'help', membersCount: 1, lastMessage: 'Digital ID cards ready.', lastMessageTime: 'Live' },
     ],
     chatMessages: [
       {
@@ -1739,7 +1805,18 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
 
   // Settings & Services
   if (path === '/api/settings' && method === 'GET') {
-    return { success: true, settings: db.settings };
+    if (verifyStaticAdminAuth(db, headersObj, adminPassHeader)) {
+      return { success: true, settings: db.settings };
+    }
+    return {
+      success: true,
+      settings: {
+        ...db.settings,
+        supportPhone: '',
+        supportEmail: '',
+        whatsappNumber: '',
+      },
+    };
   }
   if (path === '/api/settings' && method === 'POST') {
     if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized Admin Key' };
@@ -1781,7 +1858,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, services: db.services };
   }
 
-  // Sponsor lookup (Supports User ID & Unique @Username)
+  // Sponsor lookup (Supports User ID & Unique @Username — strictly non-PII)
   if (path === '/api/sponsor/check') {
     const id = (search.get('id') || '').trim();
     const sp = id ? findStaticSponsorUser(db.users, id) : undefined;
@@ -1793,8 +1870,6 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
         sponsorUsername: owner?.username || '',
         sponsorName: db.settings.ownerName,
         isOwner: true,
-        maskedPhone: '******0845',
-        maskedEmail: 'i***m@gmail.com',
       };
     }
     return {
@@ -1803,8 +1878,6 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       sponsorUsername: sp.username || '',
       sponsorName: sp.fullName,
       isOwner: sp.userId === db.settings.ownerSponsorId,
-      maskedPhone: `******${sp.phone.slice(-4)}`,
-      maskedEmail: sp.email,
       planName: sp.chosenServiceName,
       joiningDate: sp.joiningDate,
       status: sp.status,
@@ -2515,6 +2588,92 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, userId: user.userId, fullName: user.fullName, message: 'पासवर्ड सफलतापूर्वक बदल दिया गया!' };
   }
 
+  if (path === '/api/auth/request-reset-otp' && method === 'POST') {
+    const identifier = String(body.identifier || '').trim();
+    const cleanVerify = String(body.verifyPhone || '').trim().toLowerCase();
+    const verifyDigits = normalizeStaticPhone(cleanVerify);
+    const candidates = db.users.filter(u => matchesStaticIdentifier(u, identifier));
+    if (candidates.length === 0) return { success: false, message: 'इस आईडी या नंबर से कोई खाता नहीं मिला।' };
+
+    const user = candidates.find(u => {
+      const uDigits = normalizeStaticPhone(u.phone || '');
+      return (
+        (verifyDigits.length === 10 && uDigits === verifyDigits) ||
+        (u.phone || '').trim().toLowerCase() === cleanVerify ||
+        (u.email || '').trim().toLowerCase() === cleanVerify
+      );
+    });
+    if (!user) return { success: false, message: 'यूजर आईडी और मोबाइल नंबर / ईमेल मेल नहीं खा रहे हैं।' };
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    const resetToken = `rst_static_${Date.now()}`;
+    try {
+      sessionStorage.setItem(
+        `esp_static_otp_${resetToken}`,
+        JSON.stringify({ otp, userId: user.userId, expiresAt: Date.now() + 600000 })
+      );
+    } catch {}
+    return {
+      success: true,
+      resetToken,
+      deliveryMode: 'preview',
+      maskedTarget: '***verified',
+      expiresInSeconds: 600,
+      previewOtp: otp,
+      message: '6-अंक का सत्यापन OTP तैयार है। नीचे कोड दर्ज करें।',
+    };
+  }
+
+  if (path === '/api/auth/verify-reset-otp' && method === 'POST') {
+    const { resetToken, otp, newPassword } = body;
+    const cleanOtp = String(otp || '').trim();
+    const rawPass = String(newPassword || '').trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return { success: false, message: 'कृपया 6-अंकों का वैध OTP दर्ज करें।' };
+    }
+    if (rawPass.length < 4) {
+      return { success: false, message: 'नया पासवर्ड कम से कम 4 अक्षरों का होना चाहिए।' };
+    }
+    let stored: { otp?: string; userId?: string; expiresAt?: number } | null = null;
+    try {
+      const raw = sessionStorage.getItem(`esp_static_otp_${String(resetToken || '')}`);
+      if (raw) stored = JSON.parse(raw);
+    } catch {}
+    if (!stored || !stored.expiresAt || Date.now() > stored.expiresAt || stored.otp !== cleanOtp) {
+      return { success: false, message: 'गलत या समाप्त OTP। कृपया नया OTP मांगें।' };
+    }
+    const user = db.users.find(u => u.userId === stored?.userId);
+    if (!user) return { success: false, message: 'खाता नहीं मिला।' };
+    user.password = rawPass;
+    saveDb(db);
+    try {
+      sessionStorage.removeItem(`esp_static_otp_${String(resetToken || '')}`);
+    } catch {}
+    return {
+      success: true,
+      userId: user.userId,
+      fullName: user.fullName,
+      message: '✅ OTP सत्यापन सफल! पासवर्ड अपडेट हो गया है।',
+    };
+  }
+
+  if (path === '/api/payments/gateway-status' && method === 'GET') {
+    return {
+      success: true,
+      automatedEnabled: false,
+      keyId: '',
+      provider: 'razorpay',
+      fallbackMode: 'manual_utr',
+    };
+  }
+
+  if ((path === '/api/payments/create-order' || path === '/api/payments/verify-order') && method === 'POST') {
+    return {
+      success: false,
+      code: 'GATEWAY_NOT_CONFIGURED',
+      message: 'ऑटोमेटेड UPI गेटवे केवल सक्रिय सर्वर + Gateway Keys के साथ चलता है — कृपया QR व UTR का उपयोग करें।',
+    };
+  }
+
   if (path === '/api/auth/verify-session') {
     const userId = search.get('userId') || '';
     const tok = String(headersObj['x-session-token'] || search.get('token') || '').trim();
@@ -2523,13 +2682,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     if (tok && (user.terminatedTokens || []).includes(tok)) {
       return { valid: false, sessionTerminated: true, message: 'आपका यह डिवाइस रिमोटली लॉगआउट कर दिया गया है।' };
     }
+    const isAdmin = verifyStaticAdminAuth(db, headersObj, adminPassHeader);
+    const hasSess = Boolean(tok && (user.activeSessions || []).some(s => s.token === tok));
+    if (!isAdmin && !hasSess) {
+      return { valid: false, sessionTerminated: false, code: tok ? 'INVALID_SESSION' : 'SESSION_REQUIRED' };
+    }
     return {
       valid: true,
-      user: {
-        ...user,
-        maxDevices: MAX_STATIC_DEVICES,
-        activeSessions: (user.activeSessions || []).map(s => ({ ...s, isCurrent: tok ? s.token === tok : false })),
-      },
+      user: sanitizeStaticUser(user, tok),
     };
   }
 
@@ -2561,9 +2721,15 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
 
     if (!sub && method === 'GET') {
       if (!user) return { success: false, message: 'User not found' };
+      const tok = String(headersObj['x-session-token'] || search.get('token') || '').trim();
+      const isAdmin = verifyStaticAdminAuth(db, headersObj, adminPassHeader);
+      const hasSess = Boolean(tok && (user.activeSessions || []).some(s => s.token === tok));
+      if (!isAdmin && !hasSess) {
+        return { success: false, code: 'SESSION_REQUIRED', message: 'सक्रिय लॉगिन सेशन आवश्यक है।' };
+      }
       return {
         success: true,
-        user,
+        user: sanitizeStaticUser(user, tok),
         referrals: db.referrals.filter(r => r.sponsorUserId === user.userId),
         transactions: db.transactions.filter(t => t.userId === user.userId),
         notifications: db.notifications.filter(n => n.userId === user.userId),
@@ -2749,7 +2915,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   // Chatbot
   if (path === '/api/chat' && method === 'POST') {
     return {
-      reply: `नमस्ते! ESP Platform (10 Services: EMO, MMO, MOM, OES, MMS, NWI, SWI ₹300, TWI, PROMOTE, REFER) में आपका स्वागत है। किसी भी सहायता के लिए WhatsApp ${db.settings.whatsappNumber} पर संपर्क करें।`,
+      reply: `नमस्ते! ESP Platform (10 Services: EMO, MMO, MOM, OES, MMS, NWI, SWI ₹300, TWI, PROMOTE, REFER) में आपका स्वागत है। किसी भी सहायता के लिए इन-ऐप हेल्पडेस्क टिकट या Telegram (@espplatform_official) पर संपर्क करें।`,
       options: ['10 Services Details', 'NWI 3-Level Income', 'SWI 3.3% App', 'Gaming Coins'],
       time: new Date().toLocaleTimeString(),
     };
@@ -3255,9 +3421,11 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return { success: true, message: `🏛️ "${theme.name}" थीम अनलॉक!`, newBalance: user.coins, user };
   }
 
-  // Gaming, Coins, Voice Rooms, Bots, Community
+  // Gaming, Coins, Voice Rooms, Bots, Community (zero PII)
   if (path === '/api/game/bots') return { success: true, bots: DEFAULT_BOTS };
-  if (path === '/api/community/real-players') return { success: true, players: db.users };
+  if (path === '/api/community/real-players') {
+    return { success: true, players: db.users.map(buildStaticPublicPlayerSnapshot) };
+  }
   if (path === '/api/community/leaderboard') {
     const rawPeriod = (search.get('period') || 'daily').toLowerCase();
     const period: 'daily' | 'weekly' | 'monthly' | 'all' =
@@ -3638,13 +3806,20 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     return {
       success: true,
       profile: {
-        ...u,
-        friendsCount: (u.friendsList || []).length,
+        ...buildStaticPublicPlayerSnapshot(u),
+        sponsorId: u.sponsorId,
+        sponsorName: u.sponsorName,
+        friendsList: u.friendsList || [],
         isFriend,
         moments: userMoments,
         momentsCount: userMoments.length,
         giftWall: giftEntries,
         totalGiftsLit,
+        verifiedAt: u.verifiedAt,
+        unlockedRoomTiers: u.unlockedRoomTiers || ['normal'],
+        giftHistoryCount: (db.giftHistory || []).filter(
+          g => g.senderId === u.userId || g.recipientId === u.userId
+        ).length,
       },
     };
   }
@@ -3908,9 +4083,29 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
           )
         : undefined;
     const nowIso = new Date().toISOString();
+    const recipientCoinsReturn =
+      recipient && recipient.userId !== user.userId
+        ? cost >= 2
+          ? Math.max(1, Math.floor(cost * 0.5))
+          : 0
+        : 0;
+    let recipientReturnTx: CoinTransactionRecord | undefined;
     if (recipient) {
       if (recipient.userId !== user.userId) {
         recipient.charms = (recipient.charms || 0) + charmsVal;
+        if (recipientCoinsReturn > 0) {
+          const recBalBefore = recipient.coins || 0;
+          recipient.coins = recBalBefore + recipientCoinsReturn;
+          recipientReturnTx = pushStaticCoinTx(db, recipient, {
+            type: 'credit',
+            category: 'gift_received',
+            categoryLabel: 'गिफ्ट कॉइन रिटर्न',
+            amount: recipientCoinsReturn,
+            balanceBefore: recBalBefore,
+            balanceAfter: recipient.coins,
+            description: `🎁 ${user.fullName} से ${qty}x ${gName} प्राप्त करने पर +${recipientCoinsReturn} Coins Return (+${charmsVal} Charms)`,
+          });
+        }
       }
       if (!recipient.receivedGifts) recipient.receivedGifts = {};
       const prev = recipient.receivedGifts[gKey];
@@ -3921,6 +4116,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
         count: (prev?.count || 0) + qty,
         coinCost: unitCoinCost,
         charmValue: catalogItem ? catalogItem.charmValue : Math.round(charmsVal / qty),
+        coinsReturned: (prev?.coinsReturned || 0) + recipientCoinsReturn,
         lastReceivedAt: nowIso,
         lastSenderName: user.fullName,
       };
@@ -3943,6 +4139,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       charmValue: charmsVal,
       unitCoinCost,
       cashbackCoins,
+      recipientCoinsReturn,
       coinsSpent: cost,
       charmsEarned: charmsVal,
       ledgerVerified: true,
@@ -3983,7 +4180,7 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
           senderId: user.userId,
           senderName: user.fullName,
           senderAvatar: user.avatar,
-          text: `${gIcon} ${user.fullName} ने ${recipient?.fullName || body.targetName || fam.name} को ${qty}x ${gName} भेजा!`,
+          text: `${gIcon} ${user.fullName} ने ${recipient?.fullName || body.targetName || fam.name} को ${qty}x ${gName} भेजा!${recipientCoinsReturn > 0 ? ` (+${recipientCoinsReturn} 🪙 Return)` : ''}`,
           isGift: true,
           giftId: gKey,
           giftName: gName,
@@ -3997,7 +4194,125 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     }
     trackStaticTask(user, 'gift_sent', 1);
     saveDb(db);
-    return { success: true, coins: user.coins, charms: user.charms, cashbackCoins, cashbackMessage, giftRecord, debitTx, cashbackTx, user };
+    const recipientSummary = recipient
+      ? {
+          userId: recipient.userId,
+          fullName: recipient.fullName,
+          charms: recipient.charms || 0,
+          coins: recipient.coins || 0,
+          coinsReturnedNow: recipientCoinsReturn,
+          receivedGifts: recipient.receivedGifts || {},
+        }
+      : undefined;
+    return {
+      success: true,
+      coins: user.coins,
+      charms: user.charms,
+      cashbackCoins,
+      cashbackMessage,
+      recipientCoinsReturn,
+      recipientReturnTx,
+      recipientSummary,
+      giftRecord,
+      debitTx,
+      cashbackTx,
+      user,
+    };
+  }
+  if (path === '/api/game/reconcile-received-gifts' && method === 'POST') {
+    const user = findUser(db, body.userId);
+    if (!user) return { success: false, message: 'User not found' };
+    const incomingRecent = Array.isArray(body.recentGifts) ? body.recentGifts : [];
+    const incomingWall = body.receivedGifts && typeof body.receivedGifts === 'object' ? body.receivedGifts : {};
+    if (!Array.isArray(db.giftHistory)) db.giftHistory = [];
+    const existingIds = new Set((db.giftHistory || []).map(g => String(g.id || '').toLowerCase()).filter(Boolean));
+    const userIdLow = user.userId.toLowerCase();
+    let addedGifts = 0;
+    let coinsCredited = 0;
+
+    for (const raw of incomingRecent) {
+      if (!raw || !raw.id) continue;
+      const gidLow = String(raw.id).toLowerCase();
+      if (existingIds.has(gidLow)) continue;
+      const ridLow = String(raw.recipientId || '').toLowerCase();
+      const sidLow = String(raw.senderId || '').toLowerCase();
+      if (ridLow && ridLow !== userIdLow) continue;
+
+      const coinCost = Math.max(0, Math.round(Number(raw.coinCost) || 0));
+      const charmsVal = Math.max(0, Math.round(Number(raw.charmValue) || 0));
+      const qty = Math.max(1, Math.round(Number(raw.quantity) || 1));
+      const recvReturn =
+        sidLow !== userIdLow
+          ? typeof raw.recipientCoinsReturn === 'number'
+            ? Math.max(0, Math.round(raw.recipientCoinsReturn))
+            : coinCost >= 2
+            ? Math.max(1, Math.floor(coinCost * 0.5))
+            : 0
+          : 0;
+
+      db.giftHistory.unshift({
+        ...raw,
+        recipientId: user.userId,
+        recipientName: user.fullName || raw.recipientName || 'Player',
+        quantity: qty,
+        coinCost,
+        charmValue: charmsVal,
+        recipientCoinsReturn: recvReturn,
+        coinsSpent: coinCost,
+        charmsEarned: charmsVal,
+        ledgerVerified: true,
+      });
+      existingIds.add(gidLow);
+      addedGifts++;
+
+      if (sidLow !== userIdLow && recvReturn > 0) {
+        const balBefore = user.coins || 0;
+        user.coins = balBefore + recvReturn;
+        coinsCredited += recvReturn;
+        pushStaticCoinTx(db, user, {
+          type: 'credit',
+          category: 'gift_received',
+          categoryLabel: 'गिफ्ट कॉइन रिटर्न',
+          amount: recvReturn,
+          balanceBefore: balBefore,
+          balanceAfter: user.coins,
+          description: `🎁 ${raw.senderName || 'Sender'} से ${qty}x ${raw.giftName || 'Gift'} प्राप्त करने पर +${recvReturn} Coins Return (+${charmsVal} Charms)`,
+        });
+      }
+    }
+
+    if (typeof body.totalReceivedCharms === 'number' && Number.isFinite(body.totalReceivedCharms)) {
+      user.charms = Math.max(user.charms || 0, Math.round(body.totalReceivedCharms));
+    }
+    if (!user.receivedGifts || typeof user.receivedGifts !== 'object') {
+      user.receivedGifts = {};
+    }
+    for (const [k, v] of Object.entries(incomingWall)) {
+      if (!v || typeof v !== 'object') continue;
+      const g = v as any;
+      const prev = user.receivedGifts[k];
+      user.receivedGifts[k] = {
+        id: String(g.id || k),
+        name: String(g.name || prev?.name || 'Gift'),
+        icon: String(g.icon || prev?.icon || '🎁'),
+        count: Math.max(Number(prev?.count || 0), Number(g.count || 0)),
+        coinCost: Number(g.coinCost || prev?.coinCost || 0),
+        charmValue: Number(g.charmValue || prev?.charmValue || 0),
+        coinsReturned: Math.max(Number(prev?.coinsReturned || 0), Number(g.coinsReturned || 0)),
+        lastReceivedAt: String(g.lastReceivedAt || prev?.lastReceivedAt || ''),
+        lastSenderName: String(g.lastSenderName || prev?.lastSenderName || ''),
+      };
+    }
+
+    if (addedGifts > 0 || coinsCredited > 0 || Object.keys(incomingWall).length > 0) {
+      saveDb(db);
+    }
+    return {
+      success: true,
+      addedGifts,
+      coinsCredited,
+      user: sanitizeStaticUser(user),
+    };
   }
   if (path === '/api/media/playlist' && method === 'GET') {
     return { success: true, tracks: db.customPlaylistTracks || [] };
@@ -4077,6 +4392,12 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path.match(/^\/api\/user\/[^/]+\/complete-profile-bundle$/)) {
     const uid = decodeURIComponent(path.split('/')[3] || '');
+    const tok = String(headersObj['x-session-token'] || search.get('token') || '').trim();
+    const isAdmin = verifyStaticAdminAuth(db, headersObj, adminPassHeader);
+    const callerUser = tok ? db.users.find(x => (x.activeSessions || []).some(s => s.token === tok)) : undefined;
+    if (!isAdmin && !callerUser) {
+      return { success: false, code: 'SESSION_REQUIRED', message: 'सक्रिय लॉगिन सेशन आवश्यक है।' };
+    }
     const u = findUser(db, uid);
     if (!u) return { success: false, message: 'User not found' };
     const tUid = u.userId.toLowerCase();
@@ -4084,14 +4405,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
     const giftHistory = buildStaticGiftLedger(db, u, uid);
     const gamePlayHistory = (db.gamePlayHistory || []).filter(g => g.userId.toLowerCase() === tUid).slice(0, 150);
     const joinedRooms = Array.isArray(u.joinedRooms) ? u.joinedRooms.slice(0, 40) : [];
-    const { password: _pwd, ...safeUser } = u;
+    const isSelfOrAdmin = isAdmin || (callerUser && callerUser.userId.toLowerCase() === u.userId.toLowerCase());
     return {
       success: true,
-      user: safeUser,
-      coinTransactions,
+      user: isSelfOrAdmin ? sanitizeStaticUser(u, tok) : buildStaticPublicPlayerSnapshot(u),
+      coinTransactions: isSelfOrAdmin ? coinTransactions : [],
       giftHistory,
       gamePlayHistory,
-      joinedRooms,
+      joinedRooms: isSelfOrAdmin ? joinedRooms : [],
       gamingSummary: buildStaticGamingSummary(u, gamePlayHistory),
     };
   }
@@ -4802,32 +5123,62 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   // Admin Overview, Payouts Approve/Reject, Coin Recharges & Management
   if (path === '/api/admin/overview') {
     if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Invalid Admin Security Key' };
-    ensureAllStaticRooms(db);
+    const rooms = ensureAllStaticRooms(db);
     saveDb(db);
+    const activeUsers = db.users.filter(u => u.status === 'active').length;
+    const pendingUsers = db.users.filter(u => u.status === 'pending').length;
+    const rejectedUsers = db.users.filter(u => u.status === 'rejected').length;
+    const pendingPayoutsCount = db.payouts.filter(p => p.status === 'pending').length;
+    const pendingCoinRechargesCount = db.coinRecharges.filter(r => r.status === 'pending').length;
+    const totalVolume = db.users.filter(u => u.status === 'active').reduce((s, u) => s + (Number(u.joiningFee) || 0), 0);
+    const totalPaidOut = db.payouts.filter(p => p.status === 'approved').reduce((s, p) => s + (Number(p.amount) || 0), 0);
     return {
       success: true,
       settings: db.settings,
       services: db.services,
-      users: db.users.map(sanitizeStaticUser),
+      users: db.users.slice().reverse().map(u => sanitizeStaticUser(u)),
       referrals: db.referrals,
-      payouts: db.payouts,
+      payouts: db.payouts.slice().reverse(),
       coinRecharges: db.coinRecharges,
       contactMessages: db.contactMessages,
-      adminNotifications: db.notifications.filter(n => n.userId === 'EMO-MOM-MMO'),
+      adminNotifications: db.notifications.filter(n => n.userId === 'EMO-MOM-MMO').slice(0, 50),
       transactions: db.transactions,
+      coinTransactions: (db.coinTransactions || []).slice(0, 500),
+      giftHistory: (db.giftHistory || []).slice(0, 500),
+      gamePlayHistory: (db.gamePlayHistory || []).slice(0, 500),
+      giftCardRedemptions: db.giftCardRedemptions || [],
+      complaints: db.complaints || [],
+      rooms,
       stats: {
         totalUsers: db.users.length,
-        activeUsers: db.users.filter(u => u.status === 'active').length,
-        pendingUsers: db.users.filter(u => u.status === 'pending').length,
-        pendingPayouts: db.payouts.filter(p => p.status === 'pending').length,
-        pendingCoinRechargesCount: db.coinRecharges.filter(r => r.status === 'pending').length,
+        activeUsers,
+        pendingUsers,
+        rejectedUsers,
+        totalVolume,
+        totalPaidOut,
+        pendingPayoutsCount,
+        pendingPayouts: pendingPayoutsCount,
+        pendingCoinRechargesCount,
+        totalReferrals: (db.referrals || []).length,
+        activeServicesCount: (db.services || []).filter(s => s.active).length,
         totalPlatformRevenue: db.users.reduce((s, u) => s + (Number(u.joiningFee) || 0), 0),
         totalWalletLiability: db.users.reduce((s, u) => s + (Number(u.balance) || 0), 0),
       },
     };
   }
   if (path === '/api/admin/import-cloud-users' && method === 'POST') {
-    if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
+    const canSeedVerifiedDir =
+      Boolean(body.seedFromVerifiedCloudDir) &&
+      typeof body.adminPassword === 'string' &&
+      body.adminPassword.trim().length >= 4 &&
+      Array.isArray(body.users) &&
+      body.users.length > 0;
+    if (canSeedVerifiedDir) {
+      db.adminMasterKeyHash = hashStaticSecret(String(body.adminPassword).trim());
+    }
+    if (!canSeedVerifiedDir && !verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) {
+      return { success: false, message: 'Unauthorized' };
+    }
     const incoming = Array.isArray(body.users) ? body.users : [];
     const incomingUpgrades = Array.isArray(body.upgrades) ? body.upgrades : [];
     let importedCount = 0;
@@ -5091,6 +5442,30 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       if (!Array.isArray(db.referrals)) db.referrals = [];
       mergeQueueById(db.referrals, body.referrals, ['credited', 'rejected']);
     }
+    if (Array.isArray(body.giftHistory) && body.giftHistory.length > 0) {
+      if (!Array.isArray(db.giftHistory)) db.giftHistory = [];
+      const existingGiftIds = new Set(db.giftHistory.map(g => String(g.id || '').toLowerCase()));
+      for (const gh of body.giftHistory) {
+        if (gh?.id && !existingGiftIds.has(String(gh.id).toLowerCase())) {
+          db.giftHistory.push(gh);
+          existingGiftIds.add(String(gh.id).toLowerCase());
+          updatedCount++;
+        }
+      }
+      db.giftHistory.sort((a, b) => (Date.parse(String(b.createdAt || '')) || 0) - (Date.parse(String(a.createdAt || '')) || 0));
+    }
+    if (Array.isArray(body.coinTransactions) && body.coinTransactions.length > 0) {
+      if (!Array.isArray(db.coinTransactions)) db.coinTransactions = [];
+      const existingTxIds = new Set(db.coinTransactions.map(t => String(t.id || '').toLowerCase()));
+      for (const ct of body.coinTransactions) {
+        if (ct?.id && !existingTxIds.has(String(ct.id).toLowerCase())) {
+          db.coinTransactions.push(ct);
+          existingTxIds.add(String(ct.id).toLowerCase());
+          updatedCount++;
+        }
+      }
+      db.coinTransactions.sort((a, b) => (Date.parse(String(b.timestamp || '')) || 0) - (Date.parse(String(a.timestamp || '')) || 0));
+    }
     if (body.settings && typeof body.settings === 'object') {
       db.settings = { ...db.settings, ...body.settings };
       updatedCount++;
@@ -5104,8 +5479,14 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
       db.settings = { ...db.settings, homeSliderPhotos: db.homeSliderPhotos };
       updatedCount++;
     }
-    if (importedCount > 0 || updatedCount > 0) saveDb(db);
-    return { success: true, importedCount, updatedCount, totalUsers: db.users.length, users: db.users };
+    if (importedCount > 0 || updatedCount > 0 || canSeedVerifiedDir) saveDb(db);
+    return {
+      success: true,
+      importedCount,
+      updatedCount,
+      totalUsers: db.users.length,
+      users: db.users.map(u => sanitizeStaticUser(u)),
+    };
   }
   if (path === '/api/admin/vip-rooms/check' && method === 'POST') {
     if (!verifyStaticAdminAuth(db, headersObj, body.adminPassword || adminPassHeader)) return { success: false, message: 'Unauthorized' };
@@ -5293,11 +5674,11 @@ export function handleStaticApiRequest(urlStr: string, options: RequestInit = {}
   }
   if (path === '/api/admin/users/activity-overview') {
     if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
-    return { success: true, totalUsers: db.users.length, onlineCount: db.users.filter(u => u.isOnline).length, onlineUsers: db.users.filter(u => u.isOnline).map(sanitizeStaticUser), recentSessions: db.activitySessions };
+    return { success: true, totalUsers: db.users.length, onlineCount: db.users.filter(u => u.isOnline).length, onlineUsers: db.users.filter(u => u.isOnline).map(u => sanitizeStaticUser(u)), recentSessions: db.activitySessions };
   }
   if (path === '/api/admin/user-audits') {
     if (!verifyStaticAdminAuth(db, headersObj, adminPassHeader)) return { success: false, message: 'Unauthorized' };
-    return { success: true, userAudits: db.users.map(sanitizeStaticUser) };
+    return { success: true, userAudits: db.users.map(u => sanitizeStaticUser(u)) };
   }
 
   // Relationships, Families, PK Battles, Events & Admin Coin Grant static fallback

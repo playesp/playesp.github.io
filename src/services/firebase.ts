@@ -30,11 +30,17 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const ADMIN_OWNER_EMAIL = 'rainakshworld@gmail.com';
-export const ADMIN_OWNER_EMAILS = new Set<string>([
-  'rainakshworld@gmail.com',
-  'ashokraj7676767676@gmail.com',
+const ADMIN_OWNER_EMAIL_HASHES = new Set<string>([
+  '22a6047d0bce534d077648286544f461259c0d7b06cc3d844993a4e6ecbdaa6a',
+  '94f5f1a167e2fd52f5e5d177c0f43730ccad77b5f8902b96c5ab53e83f2efe85',
 ]);
+
+function isAllowedOwnerEmail(email: string): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return false;
+  return ADMIN_OWNER_EMAIL_HASHES.has(sha256HexSync(`esp_owner_admin_v1|${clean}`));
+}
+
 export const GOOGLE_SHEETS_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive.file',
@@ -208,19 +214,7 @@ export async function compressDataUrlForFirestore(
   }
 }
 
-export async function sha256Hex(input: string): Promise<string> {
-  try {
-    if (typeof crypto !== 'undefined' && crypto.subtle) {
-      const enc = new TextEncoder().encode(input);
-      const buf = await crypto.subtle.digest('SHA-256', enc);
-      return Array.from(new Uint8Array(buf))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-    }
-  } catch {
-    // fallback below
-  }
-  // Pure JS deterministic SHA-256 for non-secure http preview contexts
+export function sha256HexSync(input: string): string {
   const K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -264,6 +258,21 @@ export async function sha256Hex(input: string): Promise<string> {
     H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
   }
   return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const enc = new TextEncoder().encode(input);
+      const buf = await crypto.subtle.digest('SHA-256', enc);
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // fallback below
+  }
+  return sha256HexSync(input);
 }
 
 function sanitizeWorkspaceState(ws: any) {
@@ -825,6 +834,9 @@ export async function pushDeviceSyncVault(userData: any, passwordOverride?: stri
         count: nonNegativeNumber(g.count, 1),
         coinCost: nonNegativeNumber(g.coinCost, 0),
         charmValue: nonNegativeNumber(g.charmValue, 0),
+        coinsReturned: nonNegativeNumber(g.coinsReturned, 0),
+        ...(g.lastSenderName ? { lastSenderName: clampString(g.lastSenderName, 80) } : {}),
+        ...(g.lastReceivedAt ? { lastReceivedAt: clampString(g.lastReceivedAt, 64) } : {}),
       };
     }
   }
@@ -1041,6 +1053,7 @@ function sanitizeCompactGiftRecord(gift: any) {
     quantity: Math.max(1, nonNegativeNumber(gift.quantity, 1)),
     coinCost: nonNegativeNumber(gift.coinCost, 0),
     charmValue: nonNegativeNumber(gift.charmValue, 0),
+    recipientCoinsReturn: nonNegativeNumber(gift.recipientCoinsReturn, 0),
     senderId,
     senderName: clampString(gift.senderName, 120),
     recipientId: clampString(gift.recipientId, 64),
@@ -1276,6 +1289,159 @@ export async function pushGiftHistoryToCloud(gift: any): Promise<boolean> {
   }
 }
 
+export async function pushGiftToRecipientCloudInbox(
+  gift: any,
+  recipientSummary?: {
+    userId?: string;
+    charms?: number;
+    receivedGifts?: Record<string, any>;
+  }
+): Promise<boolean> {
+  const rawRecipientId = String(recipientSummary?.userId || gift?.recipientId || '').trim();
+  if (!rawRecipientId || rawRecipientId.toUpperCase() === 'STAGE') return false;
+  const cleanGift = sanitizeCompactGiftRecord(gift);
+  if (!cleanGift) return false;
+
+  const recipientKey = sanitizeFirestoreId(rawRecipientId.toLowerCase());
+  const ref = doc(db, 'recipient_gift_inbox', recipientKey);
+
+  try {
+    const existingSnap = await getDocFromServer(ref).catch(() => getDoc(ref)).catch(() => null);
+    const existing = existingSnap && existingSnap.exists() ? existingSnap.data() : null;
+
+    const existingRecent = Array.isArray(existing?.recentGifts) ? existing.recentGifts : [];
+    const mergedMap = new Map<string, any>();
+    for (const item of [...existingRecent, cleanGift]) {
+      if (!item || !item.id) continue;
+      const clean = sanitizeCompactGiftRecord(item);
+      if (clean) mergedMap.set(String(clean.id), clean);
+    }
+    const mergedRecent = Array.from(mergedMap.values())
+      .sort((a, b) => (Date.parse(String(b.createdAt || '')) || 0) - (Date.parse(String(a.createdAt || '')) || 0))
+      .slice(0, 100);
+
+    const prevWall =
+      existing?.receivedGifts && typeof existing.receivedGifts === 'object' ? existing.receivedGifts : {};
+    const mergedWall: Record<string, any> = {};
+    for (const [k, v] of Object.entries(prevWall).slice(0, 80)) {
+      if (!v || typeof v !== 'object') continue;
+      const g = v as any;
+      mergedWall[clampString(k, 48)] = {
+        id: clampString(g.id || k, 48),
+        name: clampString(g.name || 'Gift', 80),
+        icon: clampString(g.icon || '🎁', 16),
+        count: nonNegativeNumber(g.count, 1),
+        coinCost: nonNegativeNumber(g.coinCost, 0),
+        charmValue: nonNegativeNumber(g.charmValue, 0),
+        coinsReturned: nonNegativeNumber(g.coinsReturned, 0),
+        ...(g.lastSenderName ? { lastSenderName: clampString(g.lastSenderName, 80) } : {}),
+        ...(g.lastReceivedAt ? { lastReceivedAt: clampString(g.lastReceivedAt, 64) } : {}),
+      };
+    }
+
+    if (recipientSummary?.receivedGifts && typeof recipientSummary.receivedGifts === 'object') {
+      for (const [k, v] of Object.entries(recipientSummary.receivedGifts).slice(0, 80)) {
+        if (!v || typeof v !== 'object') continue;
+        const g = v as any;
+        const wk = clampString(k, 48);
+        const prev = mergedWall[wk];
+        mergedWall[wk] = {
+          id: clampString(g.id || k, 48),
+          name: clampString(g.name || 'Gift', 80),
+          icon: clampString(g.icon || '🎁', 16),
+          count: Math.max(nonNegativeNumber(prev?.count, 0), nonNegativeNumber(g.count, 1)),
+          coinCost: nonNegativeNumber(g.coinCost, 0),
+          charmValue: nonNegativeNumber(g.charmValue, 0),
+          coinsReturned: Math.max(nonNegativeNumber(prev?.coinsReturned, 0), nonNegativeNumber(g.coinsReturned, 0)),
+          ...(g.lastSenderName ? { lastSenderName: clampString(g.lastSenderName, 80) } : {}),
+          ...(g.lastReceivedAt ? { lastReceivedAt: clampString(g.lastReceivedAt, 64) } : {}),
+        };
+      }
+    } else {
+      const wk = clampString(cleanGift.giftId || cleanGift.giftName || 'gift', 48);
+      const alreadyCounted = existingRecent.some((x: any) => String(x?.id) === String(cleanGift.id));
+      if (!alreadyCounted) {
+        const prev = mergedWall[wk];
+        mergedWall[wk] = {
+          id: wk,
+          name: cleanGift.giftName,
+          icon: cleanGift.giftIcon,
+          count: nonNegativeNumber(prev?.count, 0) + cleanGift.quantity,
+          coinCost: Math.max(1, Math.round(cleanGift.coinCost / cleanGift.quantity)),
+          charmValue: Math.max(1, Math.round(cleanGift.charmValue / cleanGift.quantity)),
+          coinsReturned: nonNegativeNumber(prev?.coinsReturned, 0) + nonNegativeNumber(cleanGift.recipientCoinsReturn, 0),
+          lastSenderName: cleanGift.senderName,
+          lastReceivedAt: cleanGift.createdAt,
+        };
+      }
+    }
+
+    const alreadyHad = existingRecent.some((x: any) => String(x?.id) === String(cleanGift.id));
+    const prevCount = nonNegativeNumber(existing?.totalReceivedCount, 0);
+    const prevItems = nonNegativeNumber(existing?.totalReceivedGiftItems, 0);
+    const prevCharms = nonNegativeNumber(existing?.totalReceivedCharms, 0);
+    const prevReturn = nonNegativeNumber(existing?.totalReceivedCoinsReturn, 0);
+
+    const wallItems = Object.values(mergedWall).reduce((s, g: any) => s + nonNegativeNumber(g?.count, 0), 0);
+    const totalReceivedCount = Math.max(prevCount + (alreadyHad ? 0 : 1), mergedRecent.length);
+    const totalReceivedGiftItems = Math.max(prevItems + (alreadyHad ? 0 : cleanGift.quantity), wallItems);
+    const totalReceivedCharms = Math.max(
+      prevCharms + (alreadyHad ? 0 : cleanGift.charmValue),
+      nonNegativeNumber(recipientSummary?.charms, 0)
+    );
+    const totalReceivedCoinsReturn = Math.max(
+      prevReturn + (alreadyHad ? 0 : nonNegativeNumber(cleanGift.recipientCoinsReturn, 0)),
+      mergedRecent.reduce((s, x) => s + nonNegativeNumber(x.recipientCoinsReturn, 0), 0)
+    );
+
+    await setDoc(ref, {
+      recipientKey,
+      recipientId: existing?.recipientId ? String(existing.recipientId) : rawRecipientId,
+      totalReceivedCount,
+      totalReceivedGiftItems,
+      totalReceivedCharms,
+      totalReceivedCoinsReturn,
+      receivedGifts: mergedWall,
+      recentGifts: mergedRecent,
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pullRecipientGiftInboxFromCloud(recipientId: string): Promise<{
+  recipientId: string;
+  totalReceivedCount: number;
+  totalReceivedGiftItems: number;
+  totalReceivedCharms: number;
+  totalReceivedCoinsReturn: number;
+  receivedGifts: Record<string, any>;
+  recentGifts: any[];
+} | null> {
+  const cleanId = String(recipientId || '').trim();
+  if (!cleanId) return null;
+  const key = sanitizeFirestoreId(cleanId.toLowerCase());
+  try {
+    const ref = doc(db, 'recipient_gift_inbox', key);
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
+    if (!snap.exists()) return null;
+    const d = snap.data() as any;
+    return {
+      recipientId: String(d?.recipientId || cleanId),
+      totalReceivedCount: nonNegativeNumber(d?.totalReceivedCount, 0),
+      totalReceivedGiftItems: nonNegativeNumber(d?.totalReceivedGiftItems, 0),
+      totalReceivedCharms: nonNegativeNumber(d?.totalReceivedCharms, 0),
+      totalReceivedCoinsReturn: nonNegativeNumber(d?.totalReceivedCoinsReturn, 0),
+      receivedGifts: d?.receivedGifts && typeof d.receivedGifts === 'object' ? d.receivedGifts : {},
+      recentGifts: Array.isArray(d?.recentGifts) ? d.recentGifts : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function pushGamePlayToCloud(play: any): Promise<boolean> {
   if (!play || !play.id || !play.userId) return false;
   try {
@@ -1352,6 +1518,239 @@ export async function fetchCloudUserActivityForAdmin(
 
 // ======================== CROSS-ORIGIN CLOUD BRIDGE & ADMIN SYNC ========================
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(String(b64 || '').trim());
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = String(hex || '').trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+export async function fetchPublicIntakeKeyFromCloud(forceServer = true): Promise<{
+  keyId: string;
+  publicKeyJwk: any;
+  hasAdminPassword: boolean;
+  userCount: number;
+  updatedAt?: string;
+} | null> {
+  try {
+    const ref = doc(db, 'public_intake_keys', 'esp_intake_v1');
+    const snap = forceServer ? await getDocFromServer(ref).catch(() => getDoc(ref)) : await getDoc(ref);
+    if (!snap.exists()) return null;
+    const d = snap.data() as any;
+    if (!d?.publicKeyJwk) return null;
+    return {
+      keyId: String(d.keyId || 'esp_intake_v1'),
+      publicKeyJwk: d.publicKeyJwk,
+      hasAdminPassword: Boolean(d.hasAdminPassword),
+      userCount: nonNegativeNumber(d.userCount, 0),
+      updatedAt: d.updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function pushSealedRegistrationToCloud(
+  userData: any,
+  hostOverride?: string
+): Promise<boolean> {
+  if (!userData || !userData.userId || typeof crypto === 'undefined' || !crypto.subtle) return false;
+  try {
+    const intake = await fetchPublicIntakeKeyFromCloud(false);
+    if (!intake?.publicKeyJwk) return false;
+
+    const compactShot = await compressDataUrlForFirestore(userData.paymentScreenshot, 45000);
+    const sealObj = {
+      ...userData,
+      ...(compactShot ? { paymentScreenshot: compactShot } : { paymentScreenshot: '' }),
+      registeredFromHost: clampString(hostOverride || userData.registeredFromHost, 128) || 'playesp.github.io',
+      updatedAt: clampString(userData.updatedAt, 64) || new Date().toISOString(),
+    };
+    const plainJson = JSON.stringify(sealObj);
+    const plainBytes = new TextEncoder().encode(plainJson);
+    const checksum = await sha256Hex(plainJson);
+
+    const aesKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, plainBytes);
+    const rawAes = new Uint8Array(await crypto.subtle.exportKey('raw', aesKey));
+
+    const rsaPublicKey = await crypto.subtle.importKey(
+      'jwk',
+      intake.publicKeyJwk,
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      false,
+      ['encrypt']
+    );
+    const encryptedKeyBuf = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, rsaPublicKey, rawAes);
+
+    const regId = sanitizeFirestoreId(String(userData.userId));
+    await setDoc(doc(db, 'sealed_registrations', regId), {
+      id: regId,
+      keyId: 'esp_intake_v1',
+      encryptedKey: bytesToBase64(new Uint8Array(encryptedKeyBuf)),
+      iv: bytesToBase64(iv),
+      ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
+      checksum,
+      createdAt: clampString(userData.createdAt, 64) || new Date().toISOString(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function restoreAdminDirectoryFromCloud(adminPassword: string): Promise<{
+  success: boolean;
+  users: any[];
+  adminMasterKeyHash?: string;
+  adminIntakePrivateKeyJwk?: any;
+  settings?: any;
+  services?: any[];
+  homeSliderPhotos?: any[];
+  payouts?: any[];
+  referrals?: any[];
+  coinRecharges?: any[];
+  giftCardRedemptions?: any[];
+  complaints?: any[];
+  contactMessages?: any[];
+  giftHistory?: any[];
+  coinTransactions?: any[];
+} | null> {
+  const pass = String(adminPassword || '').trim();
+  if (!pass || typeof crypto === 'undefined' || !crypto.subtle) return null;
+  try {
+    const projectId = firebaseConfig.projectId;
+    const keySeedBytes = new TextEncoder().encode(`${projectId}:esp_adm_dir_v1:${pass}`);
+    const keyDigest = await crypto.subtle.digest('SHA-256', keySeedBytes);
+    const aesKey = await crypto.subtle.importKey('raw', keyDigest, { name: 'AES-GCM' }, false, ['decrypt']);
+
+    const decryptShardDoc = async (docData: any): Promise<string | null> => {
+      if (!docData?.iv || !docData?.tag || !docData?.ciphertext) return null;
+      try {
+        const iv = hexToBytes(String(docData.iv));
+        const tag = hexToBytes(String(docData.tag));
+        const cipher = base64ToBytes(String(docData.ciphertext));
+        const combined = new Uint8Array(cipher.length + tag.length);
+        combined.set(cipher, 0);
+        combined.set(tag, cipher.length);
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: iv as BufferSource },
+          aesKey,
+          combined as BufferSource
+        );
+        const plainText = new TextDecoder().decode(plainBuf);
+        if (docData.checksum && (await sha256Hex(plainText)) !== String(docData.checksum)) {
+          return null;
+        }
+        return plainText;
+      } catch {
+        return null;
+      }
+    };
+
+    const manifestId = `am_${(await sha256Hex(`${projectId}:esp_adm_manifest_v1:${pass}`)).slice(0, 48)}`;
+    const manifestSnap = await getDocFromServer(doc(db, 'server_cloud_snapshots', manifestId)).catch(() =>
+      getDoc(doc(db, 'server_cloud_snapshots', manifestId))
+    );
+    if (!manifestSnap.exists()) return null;
+
+    const manifestPlain = await decryptShardDoc(manifestSnap.data());
+    if (!manifestPlain) return null;
+    const manifest = JSON.parse(manifestPlain);
+    const chunkCount = Math.max(0, Number(manifest?.chunkCount) || 0);
+    if (chunkCount <= 0) return null;
+
+    const parts: string[] = [];
+    for (let idx = 0; idx < chunkCount; idx++) {
+      const chunkId = `ac_${(await sha256Hex(`${projectId}:esp_adm_chunk_v1:${pass}:${idx}`)).slice(0, 48)}`;
+      const chunkSnap = await getDocFromServer(doc(db, 'server_cloud_snapshots', chunkId)).catch(() =>
+        getDoc(doc(db, 'server_cloud_snapshots', chunkId))
+      );
+      if (!chunkSnap.exists()) return null;
+      const plainChunk = await decryptShardDoc(chunkSnap.data());
+      if (plainChunk === null) return null;
+      parts.push(plainChunk);
+    }
+
+    const combinedJson = parts.join('');
+    if (manifest.dataChecksum && (await sha256Hex(combinedJson)) !== String(manifest.dataChecksum)) {
+      return null;
+    }
+    const parsed = JSON.parse(combinedJson);
+    if (!parsed || !Array.isArray(parsed.users)) return null;
+    return {
+      success: true,
+      ...parsed,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function pullSealedRegistrationsForAdmin(privateKeyJwk: any): Promise<any[]> {
+  if (!privateKeyJwk || typeof crypto === 'undefined' || !crypto.subtle) return [];
+  try {
+    const rsaPrivateKey = await crypto.subtle.importKey(
+      'jwk',
+      privateKeyJwk,
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      false,
+      ['decrypt']
+    );
+    const colRef = collection(db, 'sealed_registrations');
+    const snap = await getDocsFromServer(colRef).catch(() => getDocs(colRef));
+    const users: any[] = [];
+    for (const d of snap.docs) {
+      const sdoc = d.data() as any;
+      if (!sdoc?.encryptedKey || !sdoc?.iv || !sdoc?.ciphertext) continue;
+      try {
+        const rawAesBuf = await crypto.subtle.decrypt(
+          { name: 'RSA-OAEP' },
+          rsaPrivateKey,
+          base64ToBytes(String(sdoc.encryptedKey)) as BufferSource
+        );
+        const aesKey = await crypto.subtle.importKey('raw', rawAesBuf, { name: 'AES-GCM' }, false, ['decrypt']);
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: base64ToBytes(String(sdoc.iv)) as BufferSource },
+          aesKey,
+          base64ToBytes(String(sdoc.ciphertext)) as BufferSource
+        );
+        const plain = new TextDecoder().decode(plainBuf);
+        if (sdoc.checksum && (await sha256Hex(plain)) !== String(sdoc.checksum)) continue;
+        const parsedUser = JSON.parse(plain);
+        if (parsedUser && parsedUser.userId) {
+          users.push(parsedUser);
+        }
+      } catch {
+        // ignore corrupted/foreign record
+      }
+    }
+    return users;
+  } catch {
+    return [];
+  }
+}
+
 export async function pushRegistrationToCloudBridge(userData: any, hostOverride?: string): Promise<boolean> {
   if (!userData || (!userData.userId && !userData.id)) return false;
   const [compressedShot, lockKeys] = await Promise.all([
@@ -1364,6 +1763,10 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
     void pushDeviceSyncVault(userData, userData.password);
   }
   void pushPublicSponsorToCloud(userData);
+  const sealedPromise = pushSealedRegistrationToCloud(
+    { ...userData, paymentScreenshot: compressedShot, registeredFromHost: payload.registeredFromHost },
+    hostOverride
+  ).catch(() => false);
 
   const ref = doc(db, 'cloud_registrations', payload.userId);
 
@@ -1374,6 +1777,7 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
       if (isVerifiedOwnerAdmin()) {
         await setDoc(ref, payload, { merge: true }).catch(() => {});
       }
+      await sealedPromise;
       return true;
     }
 
@@ -1420,6 +1824,7 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
     );
 
     await batch.commit();
+    await sealedPromise;
     return true;
   } catch (err: any) {
     const msg = String(err?.message || '').toLowerCase();
@@ -1446,10 +1851,12 @@ export async function pushRegistrationToCloudBridge(userData: any, hostOverride?
         dupErr.conflictField = conflict.conflictField;
         throw dupErr;
       }
-      // Lock doesn't belong to someone else — still ensure locks & vault sync
+      // Lock doesn't belong to someone else — ensure locks, vault & sealed intake sync succeed
       void registerIdentityLocksInCloud(userData);
+      const sealedOk = await sealedPromise;
+      return sealedOk;
     }
-    return false;
+    return await sealedPromise;
   }
 }
 
@@ -1779,10 +2186,11 @@ export async function pushPlatformConfigToFirestore(
     const payload: Record<string, any> = {
       configId: 'global',
       updatedAt: new Date().toISOString(),
-      updatedBy: auth.currentUser?.email || ADMIN_OWNER_EMAIL,
+      updatedBy: 'esp-admin',
     };
     if (settings && typeof settings === 'object') {
-      payload.settings = settings;
+      const { supportEmail: _se, supportPhone: _sp, whatsappNumber: _wn, ...publicSettings } = settings as any;
+      payload.settings = publicSettings;
     }
     if (Array.isArray(services)) {
       payload.services = services;
@@ -1942,7 +2350,7 @@ export async function fetchPublicSponsorFromCloud(refOrUsername: string): Promis
 export function isVerifiedOwnerAdmin(): boolean {
   const user = auth.currentUser;
   const email = String(user?.email || '').trim().toLowerCase();
-  return Boolean(user && user.emailVerified && ADMIN_OWNER_EMAILS.has(email));
+  return Boolean(user && user.emailVerified && isAllowedOwnerEmail(email));
 }
 
 export function getAdminFirebaseUser(): FirebaseUser | null {
@@ -1968,14 +2376,14 @@ export async function googleSignInForAdmin(): Promise<{
   const credential = GoogleAuthProvider.credentialFromResult(result);
   cachedGoogleAccessToken = credential?.accessToken || null;
   const email = String(result.user.email || '').trim().toLowerCase();
-  const isOwnerAdmin = Boolean(result.user.emailVerified && ADMIN_OWNER_EMAILS.has(email));
+  const isOwnerAdmin = Boolean(result.user.emailVerified && isAllowedOwnerEmail(email));
   return {
     user: result.user,
     accessToken: cachedGoogleAccessToken,
     isOwnerAdmin,
     message: isOwnerAdmin
       ? 'Google Admin & Google Sheets सफलतापूर्वक कनेक्ट हो गए!'
-      : `लॉगिन हुआ (${result.user.email}) — Firestore Admin क्लाउड सिंक के लिए कृपया ${ADMIN_OWNER_EMAIL} चुनें।`,
+      : 'यह Google खाता अधिकृत Admin Owner नहीं है — कृपया अधिकृत Owner Google खाते से साइन इन करें।',
   };
 }
 
@@ -2348,7 +2756,7 @@ export async function pushPublicDirectoryToFirestore(users: any[], rooms?: any[]
       players: buildPublicDirectoryPlayersList(users),
       ...(Array.isArray(rooms) ? { rooms: buildPublicDirectoryRoomsList(rooms) } : {}),
       updatedAt: new Date().toISOString(),
-      updatedBy: auth.currentUser?.email || ADMIN_OWNER_EMAIL,
+      updatedBy: 'esp-admin',
     };
     await setDoc(doc(db, 'platform_config', 'public_directory'), payload, { merge: true });
     return true;

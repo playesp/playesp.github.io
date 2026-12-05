@@ -64,6 +64,8 @@ export const GiftHistoryView: React.FC<GiftHistoryViewProps> = ({
             all: res.all || [],
             totalSentCoins: Number(res.totalSentCoins || 0),
             totalReceivedCharms: Number(res.totalReceivedCharms || 0),
+            totalReceivedCoinsReturn: Number(res.totalReceivedCoinsReturn || 0),
+            totalReceivedGiftItems: Number(res.totalReceivedGiftItems || 0),
             totalSentCount: Number(res.totalSentCount ?? res.sent?.length ?? 0),
             totalReceivedCount: Number(res.totalReceivedCount ?? res.received?.length ?? 0),
             totalCashbackCoins: Number(res.totalCashbackCoins || 0),
@@ -129,6 +131,14 @@ export const GiftHistoryView: React.FC<GiftHistoryViewProps> = ({
       (sum, g) => sum + Math.max(0, Number(g.charmsEarned ?? g.charmValue ?? 0)),
       0
     );
+    const recvCoinsReturnComputed = receivedRecords.reduce(
+      (sum, g) => sum + Math.max(0, Number(g.recipientCoinsReturn ?? 0)),
+      0
+    );
+    const recvItemsComputed = receivedRecords.reduce(
+      (sum, g) => sum + Math.max(1, Number(g.quantity || 1)),
+      0
+    );
     const cashbackComputed = sentRecords.reduce(
       (sum, g) => sum + Math.max(0, Number(g.cashbackCoins ?? 0)),
       0
@@ -137,9 +147,11 @@ export const GiftHistoryView: React.FC<GiftHistoryViewProps> = ({
     return {
       sentCount: Math.max(Number(ledgerData?.totalSentCount ?? 0), sentRecords.length),
       receivedCount: Math.max(Number(ledgerData?.totalReceivedCount ?? 0), receivedRecords.length),
+      receivedItems: Math.max(Number(ledgerData?.totalReceivedGiftItems ?? 0), recvItemsComputed),
       allCount: allRecords.length,
       sentCoins: Math.max(Number(ledgerData?.totalSentCoins ?? 0), sentCoinsComputed),
       receivedCharms: Math.max(Number(ledgerData?.totalReceivedCharms ?? 0), recvCharmsComputed),
+      receivedCoinsReturn: Math.max(Number(ledgerData?.totalReceivedCoinsReturn ?? 0), recvCoinsReturnComputed),
       cashbackCoins: Math.max(Number(ledgerData?.totalCashbackCoins ?? 0), cashbackComputed),
     };
   }, [ledgerData, sentRecords, receivedRecords, allRecords]);
@@ -222,10 +234,11 @@ export const GiftHistoryView: React.FC<GiftHistoryViewProps> = ({
             <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600" />
           </div>
           <div className="text-base sm:text-lg font-black text-emerald-950 tabular-nums mt-0.5">
-            {totals.receivedCount.toLocaleString()} Gifts
+            {totals.receivedCount.toLocaleString()} ({totals.receivedItems.toLocaleString()} pcs)
           </div>
-          <div className="text-[11px] font-extrabold text-emerald-700 tabular-nums">
-            +{totals.receivedCharms.toLocaleString()} ✨ Charms
+          <div className="text-[11px] font-extrabold text-emerald-700 tabular-nums flex items-center gap-1.5 flex-wrap">
+            <span>+{totals.receivedCharms.toLocaleString()} ✨</span>
+            <span className="text-amber-700">+{totals.receivedCoinsReturn.toLocaleString()} 🪙 Return</span>
           </div>
         </div>
 
@@ -245,14 +258,14 @@ export const GiftHistoryView: React.FC<GiftHistoryViewProps> = ({
         <div className="col-span-2 sm:col-span-1 p-3 rounded-xl bg-amber-50 border border-amber-200 flex sm:flex-col items-center sm:items-start justify-between">
           <div>
             <div className="text-[10px] font-bold text-amber-800 uppercase">
-              Combo Cashback &amp; Logs
+              Gift Coins Return &amp; Cashback
             </div>
             <div className="text-base font-black text-amber-950 tabular-nums mt-0.5">
-              {totals.allCount.toLocaleString()} Total Logs
+              +{(totals.receivedCoinsReturn + totals.cashbackCoins).toLocaleString()} 🪙
             </div>
           </div>
-          <div className="text-[11px] font-extrabold text-amber-700 tabular-nums">
-            +{totals.cashbackCoins.toLocaleString()} 🪙 Returned
+          <div className="text-[10px] font-extrabold text-amber-800 tabular-nums">
+            Recv: +{totals.receivedCoinsReturn.toLocaleString()} · Combo: +{totals.cashbackCoins.toLocaleString()}
           </div>
         </div>
       </div>
@@ -479,11 +492,17 @@ export const GiftHistoryView: React.FC<GiftHistoryViewProps> = ({
                   ) : (
                     <>
                       <div className="font-mono text-xs font-black text-emerald-700 tabular-nums">
-                        +{totalCharms.toLocaleString()} ✨
+                        +{totalCharms.toLocaleString()} ✨ Charms
                       </div>
-                      <div className="text-[9.5px] font-bold text-slate-500 font-mono tabular-nums">
-                        🪙 {totalCoins.toLocaleString()} Value
-                      </div>
+                      {Number(g.recipientCoinsReturn || 0) > 0 ? (
+                        <div className="text-[9.5px] font-black text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded tabular-nums inline-block">
+                          +{Number(g.recipientCoinsReturn).toLocaleString()} 🪙 Return
+                        </div>
+                      ) : (
+                        <div className="text-[9.5px] font-bold text-slate-500 font-mono tabular-nums">
+                          🪙 {totalCoins.toLocaleString()} Value
+                        </div>
+                      )}
                     </>
                   )}
                 </div>

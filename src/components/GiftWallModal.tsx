@@ -51,7 +51,9 @@ export const GiftWallModal: React.FC<GiftWallModalProps> = ({
     sent: GiftHistoryRecord[];
     received: GiftHistoryRecord[];
     all: GiftHistoryRecord[];
-  }>({ sent: [], received: [], all: [] });
+    totalReceivedCharms: number;
+    totalReceivedCoinsReturn: number;
+  }>({ sent: [], received: [], all: [], totalReceivedCharms: 0, totalReceivedCoinsReturn: 0 });
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'lit' | 'unlit'>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | GiftCatalogItem['category']>('all');
@@ -69,6 +71,8 @@ export const GiftWallModal: React.FC<GiftWallModalProps> = ({
             sent: res.sent || [],
             received: res.received || [],
             all: res.all || [],
+            totalReceivedCharms: Number(res.totalReceivedCharms || 0),
+            totalReceivedCoinsReturn: Number(res.totalReceivedCoinsReturn || 0),
           });
         }
       })
@@ -192,10 +196,15 @@ export const GiftWallModal: React.FC<GiftWallModalProps> = ({
               </div>
             </div>
             <div className="bg-white rounded-lg border border-slate-200 py-2 px-2">
-              <div className="text-[10px] font-bold text-slate-500 uppercase">Charms Value</div>
-              <div className="text-sm font-black text-rose-600 tabular-nums mt-0.5">
-                ✨ {totalWallCharms.toLocaleString()}
+              <div className="text-[10px] font-bold text-slate-500 uppercase">Charms &amp; Return</div>
+              <div className="text-xs sm:text-sm font-black text-rose-600 tabular-nums mt-0.5">
+                ✨ {Math.max(totalWallCharms, giftHistory.totalReceivedCharms).toLocaleString()}
               </div>
+              {giftHistory.totalReceivedCoinsReturn > 0 && (
+                <div className="text-[9.5px] font-black text-amber-700 tabular-nums">
+                  +{giftHistory.totalReceivedCoinsReturn.toLocaleString()} 🪙 Return
+                </div>
+              )}
             </div>
           </div>
 
@@ -372,10 +381,15 @@ export const GiftWallModal: React.FC<GiftWallModalProps> = ({
                             </p>
                           </div>
                         </div>
-                        <div className="text-right shrink-0">
-                          <div className="text-xs font-black font-mono tabular-nums text-amber-600">
-                            🪙 {item.coinCost.toLocaleString('en-IN')}
+                        <div className="text-right shrink-0 space-y-0.5">
+                          <div className="text-xs font-black font-mono tabular-nums text-emerald-700">
+                            {isSent ? `-${item.coinCost.toLocaleString('en-IN')} 🪙` : `+${(item.charmValue || 0).toLocaleString('en-IN')} ✨`}
                           </div>
+                          {!isSent && Number(item.recipientCoinsReturn || 0) > 0 && (
+                            <div className="text-[10px] font-black text-amber-700 tabular-nums">
+                              +{Number(item.recipientCoinsReturn).toLocaleString('en-IN')} 🪙 Return
+                            </div>
+                          )}
                           <div className="text-[10px] text-slate-400">
                             {new Date(item.createdAt).toLocaleDateString('en-IN')}
                           </div>

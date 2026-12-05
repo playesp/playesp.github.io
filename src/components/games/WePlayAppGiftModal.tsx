@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import confetti from 'canvas-confetti';
 import {
   X,
   Gift,
@@ -134,11 +133,7 @@ export const WePlayAppGiftModal: React.FC<WePlayAppGiftModalProps> = ({
 
   const handleSend = () => {
     if (!canAfford) return;
-    if (localComboSettings.soundEnabled) {
-      sound8D.playGiftSound(selectedGift.id || selectedGift.animationType, Math.min(8, comboCount > 1 ? 3 : 1));
-    }
     onSendGift(selectedGift, comboCount, targetRecipient, 0, targetUserIdState, localComboSettings);
-    confetti({ particleCount: 95, spread: 75, origin: { y: 0.6 } });
   };
 
   const handleLaunchPacketRain = async () => {

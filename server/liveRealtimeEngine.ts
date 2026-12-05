@@ -31,6 +31,7 @@ export interface RealtimeEngineDeps {
   getPublicChatHistory: () => LiveChannelChatMessage[];
   pushPublicChatMessage: (msg: LiveChannelChatMessage) => void;
   onVoiceRoomChatFromWs?: (roomId: string, user: UserProfile, text: string) => void;
+  verifyUserSessionToken?: (user: UserProfile, token: string) => boolean;
 }
 
 interface ClientSession {
@@ -438,8 +439,9 @@ export function attachLiveRealtimeEngine(httpServer: HttpServer, deps: RealtimeE
       if (url.pathname !== '/ws/live') return;
 
       const userId = String(url.searchParams.get('userId') || '').trim();
+      const token = String(url.searchParams.get('token') || '').trim();
       const user = findUser(userId);
-      if (!user) {
+      if (!user || (deps.verifyUserSessionToken && !deps.verifyUserSessionToken(user, token))) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
         return;
